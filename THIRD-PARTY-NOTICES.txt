@@ -1,0 +1,10 @@
+DISLAND RUST — THIRD-PARTY NOTICES
+Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
+Licensed under the D-Island License 1.0; see LICENSE.txt and NOTICE.txt.
+
+This modified native Rust rewrite ("Disland Rust") includes the following open-source crates:
+- windows-rs / windows-core / windows-collections / windows-future / windows-implement / windows-interface (MIT / Apache-2.0) — Microsoft Corporation
+- serde / serde_json (MIT / Apache-2.0) — Erick Tryzelaar and David Tolnay
+- chrono (MIT / Apache-2.0) — Kang Seonghoon and contributors
+
+Online services used at runtime (Open-Meteo weather, OpenStreetMap Nominatim, iCal feeds, optional Apple Music motion artwork, GitHub releases) are documented in PRIVACY.txt.
