@@ -33,7 +33,7 @@ use crate::services::wallpaper::WallpaperEngineService;
 use crate::services::weather::{WeatherService, WM_APP_WEATHER_UPDATED};
 use crate::settings::{
     AccentSource, AppSettings, ClockFormat, GlassEngine, IdleStyle, IslandMaterial, IslandMode,
-    PageNavigation,
+    PageNavigation, SurfaceStyle,
 };
 use crate::spring::Spring;
 use crate::state::{IslandView, StateController, TransientPriority};
@@ -49,6 +49,7 @@ use crate::ui::ole_drag::{
 use crate::ui::settings_window::{
     SettingsLiveInfo, SettingsWindow, WM_APP_SETTINGS_CHANGED, WM_APP_SETTINGS_CHECK_NOTIF,
     WM_APP_SETTINGS_CHECK_UPDATE, WM_APP_SETTINGS_INSTALL_UPDATE, WM_APP_SETTINGS_OPEN_WHATS_NEW,
+    WM_APP_SETTINGS_QUIT,
 };
 use crate::ui::text_input::TextInput;
 use crate::ui::whats_new_window::WhatsNewWindow;
@@ -71,7 +72,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, VK_ESCAPE, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
@@ -95,7 +96,6 @@ const HOTKEY_ID: i32 = 1;
 
 const BASE_STIFFNESS: f64 = 420.0;
 const COMPACT_WIN_H: f64 = 90.0;
-const EXPANDED_W: f64 = 420.0;
 const ISLAND_TOP_MARGIN: f64 = 8.0;
 const ISLAND_EXP_RADIUS: f64 = 32.0;
 const NOTCH_COMPACT_RADIUS: f64 = 14.0;
@@ -152,6 +152,20 @@ impl ExpandedPage {
             Self::Wallpaper => "\u{E91B}",
         }
     }
+
+    fn color(self) -> Rgb {
+        match self {
+            Self::Home => BLUE,
+            Self::Notifications => ORANGE,
+            Self::Calendar => RED,
+            Self::Todo => GREEN,
+            Self::Notes => CYAN,
+            Self::Shelf => PURPLE,
+            Self::Weather => Rgb::new(0xFF, 0xD6, 0x0A),
+            Self::Apps => BLUE,
+            Self::Wallpaper => PURPLE,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -171,6 +185,7 @@ enum HitAct {
     SecondBubbleClick,
     SelectPage(ExpandedPage),
     OpenSettings,
+    QuitApp,
     MediaPrev,
     MediaPlayPause,
     MediaNext,
@@ -243,8 +258,12 @@ pub struct IslandWindow {
     spring_h: Spring,
     spring_r: Spring,
     spring_notch: Spring,
+    spring_expand: Spring,
     adaptive_opacity: f64,
     adaptive_target: f64,
+    auto_hidden: bool,
+    last_activity_at: Instant,
+    tick_interval_ms: u32,
     last_frame_at: Instant,
 
     // Hover & drag tracking
@@ -332,6 +351,7 @@ static ISLAND_CLASS_ONCE: std::sync::Once = std::sync::Once::new();
 
 impl IslandWindow {
     pub fn create_and_run(open_settings_at_start: bool) {
+        enable_hi_res_timer();
         let mut settings = AppSettings::load();
 
         // Check GPU blur crash recovery probe
@@ -390,7 +410,7 @@ impl IslandWindow {
 
         let dpi = unsafe { GetDpiForWindow(hwnd).max(96) as f32 };
         let scale = dpi / 96.0;
-        let base_w = (460.0 * settings.island_scale.max(1.0)).ceil();
+        let base_w = ((settings.expanded_width.clamp(380.0, 500.0) + 48.0).max(460.0) * settings.island_scale.max(1.0)).ceil();
         let surface = match WindowSurface::new(
             &shared.borrow(),
             hwnd,
@@ -509,8 +529,12 @@ impl IslandWindow {
             spring_h: Spring::new(init_h, stiffness, damping),
             spring_r: Spring::new(init_r, stiffness, damping),
             spring_notch: Spring::new(init_notch, stiffness, damping),
+            spring_expand: Spring::new(0.0, stiffness, damping * 0.90),
             adaptive_opacity: 1.0,
             adaptive_target: 1.0,
+            auto_hidden: false,
+            last_activity_at: Instant::now(),
+            tick_interval_ms: 16,
             last_frame_at: Instant::now(),
             pointer_inside: false,
             mouse_tracked: false,
@@ -642,9 +666,38 @@ impl IslandWindow {
         self.apply_window_geometry(true);
     }
 
+    fn expanded_width(&self, s: &AppSettings) -> f64 {
+        s.expanded_width.clamp(380.0, 500.0)
+    }
+
+    fn quit_app(&mut self) {
+        self.notes.flush();
+        self.settings.borrow().save();
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+            PostQuitMessage(0);
+        }
+    }
+
+    fn icon_color(&self, s: &AppSettings, vibrant: Rgb, fallback: D2D1_COLOR_F) -> D2D1_COLOR_F {
+        if s.colorful_icons {
+            d2d_color(vibrant, 0.96)
+        } else {
+            fallback
+        }
+    }
+
+    fn card_brush_color(&self, s: &AppSettings) -> D2D1_COLOR_F {
+        match s.surface_style {
+            SurfaceStyle::MaterialTonal => d2d_color(Rgb::new(36, 40, 52), 0.62),
+            SurfaceStyle::ClassicBlack => d2d_color(Rgb::WHITE, 0.06),
+            SurfaceStyle::FrostedEdge => d2d_color(Rgb::WHITE, 0.10),
+        }
+    }
+
     fn apply_window_geometry(&mut self, force: bool) {
         let s = self.settings.borrow().clone();
-        self.base_w_dip = (460.0 * s.island_scale.max(1.0)).ceil();
+        self.base_w_dip = ((self.expanded_width(&s) + 48.0).max(460.0) * s.island_scale.max(1.0)).ceil();
         let notch_t = self.spring_notch.value.clamp(0.0, 1.0);
         let pill_top = crate::ui::d2d::pill_top(notch_t, ISLAND_TOP_MARGIN);
         let needed_h = pill_top + self.spring_h.value.max(self.spring_h.target) + 30.0;
@@ -677,15 +730,13 @@ impl IslandWindow {
                 right: x + px_w,
                 bottom: y + px_h,
             });
-            if let Some(sw) = &self.settings_win {
-                gpu.exclude(sw.hwnd);
-            }
+            window_watcher::keep_on_top(self.hwnd, Some(gpu.hwnd()), true);
         }
     }
 
     fn update_backdrop_mode(&mut self) {
         let s = self.settings.borrow().clone();
-        let wants_glass = s.material == IslandMaterial::LiquidGlass && !self.hidden;
+        let wants_glass = s.material == IslandMaterial::LiquidGlass && !self.hidden && !self.auto_hidden;
         if wants_glass
             && matches!(s.glass_engine, GlassEngine::Auto | GlassEngine::Gpu)
             && !(s.glass_engine == GlassEngine::Auto && self.gpu_blur_probe_failed)
@@ -701,9 +752,6 @@ impl IslandWindow {
                 match GpuBlurBackdrop::new() {
                     Ok(mut gb) => {
                         gb.exclude(self.hwnd);
-                        if let Some(sw) = &self.settings_win {
-                            gb.exclude(sw.hwnd);
-                        }
                         self.gpu_blur = Some(gb);
                         self.apply_window_geometry(true);
                         if probe_needed {
@@ -722,14 +770,19 @@ impl IslandWindow {
             }
         }
 
-        let using_gpu = wants_glass && self.gpu_blur.is_some()
-            && !matches!(s.glass_engine, GlassEngine::ScreenCapture);
+        let using_gpu = wants_glass
+            && self.gpu_blur.is_some()
+            && matches!(s.glass_engine, GlassEngine::Auto | GlassEngine::Gpu)
+            && !(s.glass_engine == GlassEngine::Auto && self.gpu_blur_probe_failed);
         if let Some(ref mut gb) = self.gpu_blur {
             gb.set_visible(using_gpu);
+            if using_gpu {
+                window_watcher::keep_on_top(self.hwnd, Some(gb.hwnd()), true);
+            }
         }
 
-        // Exclude our window from BitBlt ScreenCapture when using fallback glass
-        let want_excl = wants_glass && !using_gpu;
+        // Exclude our window from BitBlt ScreenCapture only when using live ScreenCapture fallback
+        let want_excl = wants_glass && !using_gpu && s.glass_engine != GlassEngine::WallpaperCache;
         if want_excl != self.exclude_from_capture {
             self.exclude_from_capture = want_excl;
             unsafe {
@@ -743,14 +796,18 @@ impl IslandWindow {
 
     fn update_live_info(&self) {
         let s = self.settings.borrow();
-        let glass_status = if s.glass_engine == GlassEngine::ScreenCapture {
-            "Using Screen Capture (selected in settings)".to_string()
-        } else if self.gpu_blur.is_some() {
-            "GPU Liquid Glass active (DirectComposition blur)".to_string()
-        } else if self.gpu_blur_probe_failed {
-            "GPU blur unavailable — using Screen Capture fallback".to_string()
-        } else {
-            "GPU blur activates when Liquid Glass material is selected".to_string()
+        let glass_status = match s.glass_engine {
+            GlassEngine::ScreenCapture => "Screen Capture blur active (selected in settings)".to_string(),
+            GlassEngine::WallpaperCache => "Wallpaper Cache blur active (zero GPU overhead)".to_string(),
+            GlassEngine::Gpu | GlassEngine::Auto => {
+                if self.gpu_blur.is_some() {
+                    "GPU Liquid Glass active (DirectComposition blur)".to_string()
+                } else if self.gpu_blur_probe_failed {
+                    "GPU blur unavailable — using Screen Capture fallback".to_string()
+                } else {
+                    "GPU blur activates when Liquid Glass material is selected".to_string()
+                }
+            }
         };
         let mut info = self.live_info.borrow_mut();
         info.glass_status = glass_status;
@@ -807,9 +864,6 @@ impl IslandWindow {
             self.settings.clone(),
             self.live_info.clone(),
         );
-        if let (Some(ref mut gb), Some(ref sw)) = (&mut self.gpu_blur, &self.settings_win) {
-            gb.exclude(sw.hwnd);
-        }
     }
 
     fn begin_typing(&mut self) {
@@ -889,11 +943,17 @@ impl IslandWindow {
             ExpandedPage::Apps => 190.0,
             ExpandedPage::Wallpaper => 180.0,
         };
-        if self.ctrl.is_expanded && self.has_ringing() && self.current_page == ExpandedPage::Home {
-            base + 34.0
+        let extra_ring = if self.ctrl.is_expanded && self.has_ringing() && self.current_page == ExpandedPage::Home {
+            34.0
         } else {
-            base
-        }
+            0.0
+        };
+        let extra_capsule = if self.settings.borrow().show_clock_in_expanded {
+            30.0
+        } else {
+            0.0
+        };
+        base + extra_ring + extra_capsule
     }
 
     fn has_ringing(&self) -> bool {
@@ -914,6 +974,8 @@ impl IslandWindow {
         if self.hidden {
             return;
         }
+        self.auto_hidden = false;
+        self.last_activity_at = Instant::now();
         if self.ctrl.is_expanded {
             return;
         }
@@ -922,6 +984,7 @@ impl IslandWindow {
         self.hover_collapse_at = None;
         self.ctrl.dismiss_transient();
         self.update_adaptive_state();
+        self.update_backdrop_mode();
         self.needs_redraw = true;
     }
 
@@ -930,6 +993,7 @@ impl IslandWindow {
             return;
         }
         self.ctrl.is_expanded = false;
+        self.last_activity_at = Instant::now();
         self.hover_expand_at = None;
         self.hover_collapse_at = None;
         self.end_typing(true);
@@ -1429,12 +1493,49 @@ impl IslandWindow {
 
         // Animation targets & spring step
         let s = self.settings.borrow().clone();
+        if self.auto_hidden && !self.ctrl.is_expanded && !self.hidden {
+            let mut pt = POINT::default();
+            unsafe {
+                if GetCursorPos(&mut pt).is_ok() {
+                    let mon_cx = (self.monitor_rect.left + self.monitor_rect.right) / 2;
+                    let zone_half = (135.0 * self.scale_dpi) as i32;
+                    let zone_h = ((16.0 + s.top_offset.max(0.0) as f32) * self.scale_dpi) as i32;
+                    if (pt.x - mon_cx).abs() <= zone_half && pt.y >= self.monitor_rect.top && pt.y <= self.monitor_rect.top + zone_h {
+                        self.auto_hidden = false;
+                        self.last_activity_at = now;
+                        self.update_backdrop_mode();
+                        self.needs_redraw = true;
+                    }
+                }
+            }
+        }
+        let view_now = self.ctrl.current_view();
+        if !s.auto_hide_idle || self.ctrl.is_expanded || view_now != IslandView::Clock || self.hidden || self.pointer_inside {
+            if view_now != IslandView::Clock || self.ctrl.is_expanded || self.pointer_inside {
+                self.last_activity_at = now;
+            }
+            if self.auto_hidden {
+                self.auto_hidden = false;
+                self.update_backdrop_mode();
+                self.needs_redraw = true;
+            }
+        } else if !self.auto_hidden
+            && now.duration_since(self.last_activity_at) >= Duration::from_millis(s.auto_hide_delay_ms.max(300) as u64)
+        {
+            self.auto_hidden = true;
+            self.update_backdrop_mode();
+            self.needs_redraw = true;
+        }
+
         let stiffness = BASE_STIFFNESS * s.animation_speed.max(0.25);
         let damping = (2.0 * stiffness.sqrt()) * (1.0 - s.bounciness * 0.55).max(0.2);
         for sp in [&mut self.spring_w, &mut self.spring_h, &mut self.spring_r, &mut self.spring_notch] {
             sp.stiffness = stiffness;
             sp.damping = damping;
         }
+        self.spring_expand.stiffness = stiffness * 0.95;
+        self.spring_expand.damping = damping * 0.88;
+        self.spring_expand.target = if self.ctrl.is_expanded { 1.0 } else { 0.0 };
 
         let is_notch = s.mode == IslandMode::Notch;
         if self.hidden {
@@ -1442,8 +1543,13 @@ impl IslandWindow {
             self.spring_h.target = 0.0;
             self.spring_r.target = 0.0;
             self.spring_notch.target = if is_notch { 1.0 } else { 0.0 };
+        } else if self.auto_hidden && !self.ctrl.is_expanded {
+            self.spring_w.target = 76.0;
+            self.spring_h.target = 4.0;
+            self.spring_r.target = 2.0;
+            self.spring_notch.target = if is_notch { 1.0 } else { 0.0 };
         } else if self.ctrl.is_expanded {
-            self.spring_w.target = EXPANDED_W;
+            self.spring_w.target = self.expanded_width(&s);
             self.spring_h.target = self.expanded_height();
             self.spring_r.target = (if is_notch {
                 NOTCH_EXP_RADIUS
@@ -1452,8 +1558,7 @@ impl IslandWindow {
             }) * s.corner_roundness.clamp(0.25, 1.5);
             self.spring_notch.target = if is_notch { 1.0 } else { 0.0 };
         } else {
-            let view = self.ctrl.current_view();
-            let (cw, ch, cr) = self.compute_collapsed_size(view);
+            let (cw, ch, cr) = self.compute_collapsed_size(view_now);
             self.spring_w.target = cw;
             self.spring_h.target = ch;
             self.spring_r.target = cr;
@@ -1464,12 +1569,14 @@ impl IslandWindow {
             || !self.spring_h.is_settled()
             || !self.spring_r.is_settled()
             || !self.spring_notch.is_settled()
+            || !self.spring_expand.is_settled()
             || (self.adaptive_opacity - self.adaptive_target).abs() > 0.005;
 
         self.spring_w.step(dt);
         self.spring_h.step(dt);
         self.spring_r.step(dt);
         self.spring_notch.step(dt);
+        self.spring_expand.step(dt);
         self.adaptive_opacity += (self.adaptive_target - self.adaptive_opacity) * (dt * 14.0).clamp(0.0, 1.0);
 
         if self.motion_art.is_ready() && self.ctrl.media_playing && s.motion_artwork {
@@ -1497,6 +1604,14 @@ impl IslandWindow {
         }
 
         self.apply_window_geometry(false);
+
+        let want_ms = if animating { 8 } else { 16 };
+        if want_ms != self.tick_interval_ms {
+            self.tick_interval_ms = want_ms;
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TICK_TIMER_ID, want_ms, None);
+            }
+        }
 
         if self.needs_redraw || animating {
             self.needs_redraw = false;
@@ -1539,9 +1654,32 @@ impl IslandWindow {
         };
 
         // Update GPU backdrop shape before drawing overlay
-        let using_gpu = s.material == IslandMaterial::LiquidGlass
+        let using_gpu = !self.auto_hidden
+            && s.material == IslandMaterial::LiquidGlass
             && self.gpu_blur.is_some()
-            && !matches!(s.glass_engine, GlassEngine::ScreenCapture);
+            && matches!(s.glass_engine, GlassEngine::Auto | GlassEngine::Gpu)
+            && !(s.glass_engine == GlassEngine::Auto && self.gpu_blur_probe_failed);
+        let using_wp_cache = !self.auto_hidden
+            && s.material == IslandMaterial::LiquidGlass
+            && !using_gpu
+            && s.glass_engine == GlassEngine::WallpaperCache;
+
+        if using_wp_cache {
+            self.surface.ensure_wallpaper_blur((s.glass_blur as f32) * MAX_GLASS_BLUR);
+        }
+
+        let mut wr_screen = RECT::default();
+        if using_wp_cache || (s.material == IslandMaterial::LiquidGlass && !using_gpu) {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut wr_screen);
+            }
+        }
+        let screen_pill_rect = RECT {
+            left: wr_screen.left + (self.pill_bounds.left * self.scale_dpi) as i32,
+            top: wr_screen.top + (self.pill_bounds.top * self.scale_dpi) as i32,
+            right: wr_screen.left + (self.pill_bounds.right * self.scale_dpi).ceil() as i32,
+            bottom: wr_screen.top + (self.pill_bounds.bottom * self.scale_dpi).ceil() as i32,
+        };
 
         if using_gpu {
             let extra = (r * crate::ui::d2d::morph_square(notch_t)) as f32 * s_f;
@@ -1564,15 +1702,15 @@ impl IslandWindow {
         }
 
         // Capture background BEFORE BeginDraw if ScreenCapture Liquid Glass is active
-        let capture_pixels = if s.material == IslandMaterial::LiquidGlass && !using_gpu {
-            let mut wr = RECT::default();
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut wr);
-            }
-            let cx = wr.left + (self.pill_bounds.left * self.scale_dpi) as i32;
-            let cy = wr.top + (self.pill_bounds.top * self.scale_dpi) as i32;
-            let cw = ((self.pill_bounds.right - self.pill_bounds.left) * self.scale_dpi).ceil() as i32;
-            let ch = ((self.pill_bounds.bottom - self.pill_bounds.top) * self.scale_dpi).ceil() as i32;
+        let capture_pixels = if !self.auto_hidden
+            && s.material == IslandMaterial::LiquidGlass
+            && !using_gpu
+            && !using_wp_cache
+        {
+            let cx = screen_pill_rect.left;
+            let cy = screen_pill_rect.top;
+            let cw = screen_pill_rect.right - screen_pill_rect.left;
+            let ch = screen_pill_rect.bottom - screen_pill_rect.top;
             self.capture
                 .capture(cx, cy, cw, ch)
                 .map(|sl| (sl.to_vec(), cw as u32, ch as u32))
@@ -1605,16 +1743,22 @@ impl IslandWindow {
             ISLAND_TOP_MARGIN,
         );
 
+        let mat = Matrix3x2::translation(-cx_win, -cy_win)
+            * Matrix3x2::scale(s_f, s_f)
+            * Matrix3x2::translation(cx_win, cy_win);
         unsafe {
-            let mat = Matrix3x2::translation(-cx_win, -cy_win)
-                * Matrix3x2::scale(s_f, s_f)
-                * Matrix3x2::translation(cx_win, cy_win);
             dc.SetTransform(&mat);
         }
 
+        let vis_alpha = if self.auto_hidden && !self.ctrl.is_expanded {
+            0.04
+        } else {
+            self.adaptive_opacity
+        };
+
         if let Some(ref g) = geom {
             // Optional shadow under pill
-            if s.shadow_strength > 0.01 {
+            if s.shadow_strength > 0.01 && !self.auto_hidden {
                 unsafe {
                     if let Some(sh_b) = solid_brush(
                         &dc,
@@ -1622,7 +1766,7 @@ impl IslandWindow {
                             r: 0.0,
                             g: 0.0,
                             b: 0.0,
-                            a: (0.45 * s.shadow_strength * self.adaptive_opacity) as f32,
+                            a: (0.45 * s.shadow_strength * vis_alpha) as f32,
                         },
                     ) {
                         dc.DrawGeometry(g, &sh_b, 4.0, None);
@@ -1632,9 +1776,9 @@ impl IslandWindow {
 
             // Fill clipped interior
             let fill_alpha = match s.material {
-                IslandMaterial::Opaque => 1.0 * self.adaptive_opacity,
-                IslandMaterial::Translucent => s.background_opacity * self.adaptive_opacity,
-                IslandMaterial::LiquidGlass => s.glass_tint * self.adaptive_opacity,
+                IslandMaterial::Opaque => 1.0 * vis_alpha,
+                IslandMaterial::Translucent => s.background_opacity * vis_alpha,
+                IslandMaterial::LiquidGlass => s.glass_tint * vis_alpha,
             } as f32;
 
             unsafe {
@@ -1655,50 +1799,85 @@ impl IslandWindow {
                     dc.PushLayer(&lp, &lyr);
                     drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask));
 
-                    // Screen Capture fallback blur layer inside geometry
-                    if let Some((ref px, pw, ph)) = capture_pixels {
+                    let pill_dip_rect = D2D_RECT_F {
+                        left: left_dip as f32,
+                        top: top as f32,
+                        right: (left_dip + w) as f32,
+                        bottom: (top + h) as f32,
+                    };
+
+                    // Cached wallpaper blur or Screen Capture blur layer inside geometry
+                    if using_wp_cache {
+                        self.surface.draw_wallpaper_blurred(
+                            screen_pill_rect,
+                            self.monitor_rect,
+                            pill_dip_rect,
+                            vis_alpha as f32,
+                        );
+                    } else if let Some((ref px, pw, ph)) = capture_pixels {
                         self.surface.draw_capture_blurred(
                             px,
                             pw,
                             ph,
-                            D2D_RECT_F {
-                                left: left_dip as f32,
-                                top: top as f32,
-                                right: (left_dip + w) as f32,
-                                bottom: (top + h) as f32,
-                            },
+                            pill_dip_rect,
                             (s.glass_blur as f32) * MAX_GLASS_BLUR,
-                            self.adaptive_opacity as f32,
+                            vis_alpha as f32,
                         );
                     }
 
-                    // Base dark background tint
+                    // Base surface tint (Material Tonal vs Classic Obsidian Black vs Frosted Edge)
+                    let base_rgb = match s.surface_style {
+                        SurfaceStyle::MaterialTonal => Rgb::new(20, 22, 29),
+                        SurfaceStyle::ClassicBlack | SurfaceStyle::FrostedEdge => Rgb::BLACK,
+                    };
                     if let Some(bg_b) = solid_brush(
                         &dc,
-                        D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: fill_alpha },
+                        d2d_color(base_rgb, fill_alpha),
                     ) {
                         dc.FillGeometry(g, &bg_b, None);
                     }
 
-                    // Subtle accent background tint
-                    if s.background_tint > 0.01 && (self.ctrl.is_expanded || self.ctrl.media_playing) {
+                    // Accent wash (Material gradient or flat tint)
+                    let tint_strength = (s.background_tint * vis_alpha) as f32;
+                    if s.gradient_accent && (self.ctrl.is_expanded || self.ctrl.media_playing || tint_strength > 0.01) {
+                        let a_top = (0.14 + tint_strength * 0.60).min(0.45);
+                        if let Some(gb) = make_linear_gradient(
+                            &dc,
+                            Vector2 { X: left_dip as f32, Y: top as f32 },
+                            Vector2 { X: (left_dip + w) as f32, Y: (top + h) as f32 },
+                            &[
+                                (0.0, d2d_color(accent, a_top * (vis_alpha as f32))),
+                                (0.55, d2d_color(accent, (a_top * 0.25) * (vis_alpha as f32))),
+                                (1.0, d2d_color(accent, 0.0)),
+                            ],
+                        ) {
+                            dc.FillGeometry(g, &gb, None);
+                        }
+                    } else if s.background_tint > 0.01 && (self.ctrl.is_expanded || self.ctrl.media_playing) {
                         if let Some(tb) = solid_brush(
                             &dc,
-                            d2d_color(accent, (s.background_tint * 0.45 * self.adaptive_opacity) as f32),
+                            d2d_color(accent, (s.background_tint * 0.45 * vis_alpha) as f32),
                         ) {
                             dc.FillGeometry(g, &tb, None);
                         }
                     }
 
-                    // Glass specular highlight when Liquid Glass
-                    if s.material == IslandMaterial::LiquidGlass && s.glass_shine > 0.01 {
+                    // Glass specular highlight (Liquid Glass or Frosted Edge)
+                    if (s.material == IslandMaterial::LiquidGlass || s.surface_style == SurfaceStyle::FrostedEdge)
+                        && (s.glass_shine > 0.01 || s.surface_style == SurfaceStyle::FrostedEdge)
+                    {
+                        let shine_str = if s.material == IslandMaterial::LiquidGlass {
+                            s.glass_shine.max(0.15)
+                        } else {
+                            0.25
+                        };
                         if let Some(shine_b) = make_linear_gradient(
                             &dc,
                             Vector2 { X: left_dip as f32, Y: top as f32 },
                             Vector2 { X: (left_dip + w * 0.45) as f32, Y: (top + h) as f32 },
                             &[
-                                (0.0, d2d_color(Rgb::WHITE, (s.glass_shine * 0.45 * self.adaptive_opacity) as f32)),
-                                (0.4, d2d_color(Rgb::WHITE, (s.glass_shine * 0.08 * self.adaptive_opacity) as f32)),
+                                (0.0, d2d_color(Rgb::WHITE, (shine_str * 0.42 * vis_alpha) as f32)),
+                                (0.4, d2d_color(Rgb::WHITE, (shine_str * 0.08 * vis_alpha) as f32)),
                                 (1.0, d2d_color(Rgb::WHITE, 0.0)),
                             ],
                         ) {
@@ -1713,17 +1892,41 @@ impl IslandWindow {
                         }
                     }
 
-                    // Draw content inside clipped island bounds
-                    let box_rect = D2D_RECT_F {
-                        left: left_dip as f32,
-                        top: top as f32,
-                        right: (left_dip + w) as f32,
-                        bottom: (top + h) as f32,
-                    };
-                    if self.ctrl.is_expanded {
-                        self.draw_expanded(&dc, &mut sh, box_rect, accent, &s, now);
-                    } else {
-                        self.draw_collapsed(&dc, &mut sh, box_rect, accent, &s, now);
+                    // Draw content inside clipped island bounds (hidden when tucked away in auto_hidden)
+                    if !(self.auto_hidden && !self.ctrl.is_expanded) {
+                        let box_rect = pill_dip_rect;
+                        if self.ctrl.is_expanded {
+                            let exp_t = self.spring_expand.value as f32;
+                            let fade = exp_t.clamp(0.0, 1.0);
+                            if fade > 0.02 {
+                                if let Ok(c_lyr) = dc.CreateLayer(None) {
+                                    let c_lp = D2D1_LAYER_PARAMETERS1 {
+                                        contentBounds: box_rect,
+                                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                        maskTransform: Matrix3x2::identity(),
+                                        opacity: fade,
+                                        ..Default::default()
+                                    };
+                                    dc.PushLayer(&c_lp, &c_lyr);
+                                    let cx_b = (box_rect.left + box_rect.right) * 0.5;
+                                    let cy_b = box_rect.top + 16.0;
+                                    let c_scale = (0.93 + 0.07 * exp_t).clamp(0.88, 1.06);
+                                    let slide_y = (1.0 - exp_t) * -10.0;
+                                    let c_mat = Matrix3x2::translation(-cx_b, -cy_b)
+                                        * Matrix3x2::scale(c_scale, c_scale)
+                                        * Matrix3x2::translation(cx_b, cy_b + slide_y)
+                                        * mat;
+                                    dc.SetTransform(&c_mat);
+                                    self.draw_expanded(&dc, &mut sh, box_rect, accent, &s, now);
+                                    dc.SetTransform(&mat);
+                                    dc.PopLayer();
+                                } else {
+                                    self.draw_expanded(&dc, &mut sh, box_rect, accent, &s, now);
+                                }
+                            }
+                        } else {
+                            self.draw_collapsed(&dc, &mut sh, box_rect, accent, &s, now);
+                        }
                     }
 
                     dc.PopLayer();
@@ -1731,11 +1934,16 @@ impl IslandWindow {
             }
 
             // Outline stroke
-            if s.outline_width > 0.05 && s.outline_opacity > 0.01 {
+            if s.outline_width > 0.05 && s.outline_opacity > 0.01 && !self.auto_hidden {
                 unsafe {
+                    let outline_col = if s.surface_style == SurfaceStyle::FrostedEdge {
+                        accent
+                    } else {
+                        Rgb::WHITE
+                    };
                     if let Some(ob) = solid_brush(
                         &dc,
-                        d2d_color(Rgb::WHITE, (s.outline_opacity * self.adaptive_opacity) as f32),
+                        d2d_color(outline_col, (s.outline_opacity * vis_alpha) as f32),
                     ) {
                         dc.DrawGeometry(g, &ob, s.outline_width as f32, None);
                     }
@@ -2121,13 +2329,32 @@ impl IslandWindow {
         let faint = d2d_color(Rgb::WHITE, 0.4);
         let shadow = s.text_shadow;
 
-        // Top navigation bar + privacy chip + settings gear
+        // Top navigation bar + privacy chip + settings gear + optional quick quit
         let bar_y = rect.top + 10.0;
         let bar_h = 26.0;
+        let mut cur_right = rect.right - 12.0;
+
+        if s.show_quit_button {
+            let quit_r = D2D_RECT_F {
+                left: cur_right - 26.0,
+                top: bar_y,
+                right: cur_right,
+                bottom: bar_y + bar_h,
+            };
+            unsafe {
+                if let Some(qb) = solid_brush(dc, d2d_color(RED, 0.16)) {
+                    dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: quit_r, radiusX: 13.0, radiusY: 13.0 }, &qb);
+                }
+            }
+            draw_glyph(dc, sh, "\u{E7E8}", quit_r, 12.5, self.icon_color(s, RED, white), false);
+            self.push_hit(quit_r, HitAct::QuitApp);
+            cur_right = quit_r.left - 6.0;
+        }
+
         let gear_r = D2D_RECT_F {
-            left: rect.right - 38.0,
+            left: cur_right - 26.0,
             top: bar_y,
-            right: rect.right - 12.0,
+            right: cur_right,
             bottom: bar_y + bar_h,
         };
         unsafe {
@@ -2135,7 +2362,7 @@ impl IslandWindow {
                 dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: gear_r, radiusX: 13.0, radiusY: 13.0 }, &gb);
             }
         }
-        draw_glyph(dc, sh, "\u{E713}", gear_r, 13.0, white, false);
+        draw_glyph(dc, sh, "\u{E713}", gear_r, 13.0, self.icon_color(s, CYAN, white), false);
         self.push_hit(gear_r, HitAct::OpenSettings);
 
         let mut right_limit = gear_r.left - 6.0;
@@ -2191,27 +2418,33 @@ impl IslandWindow {
                 let tr = D2D_RECT_F { left: tx, top: bar_y, right: tx + w, bottom: bar_y + bar_h };
                 if sel {
                     unsafe {
-                        if let Some(tb) = solid_brush(dc, d2d_color(Rgb::WHITE, 0.14)) {
+                        let tab_bg = if s.gradient_accent {
+                            d2d_color(accent, 0.24)
+                        } else {
+                            d2d_color(Rgb::WHITE, 0.14)
+                        };
+                        if let Some(tb) = solid_brush(dc, tab_bg) {
                             dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tr, radiusX: 13.0, radiusY: 13.0 }, &tb);
                         }
                     }
-                    draw_glyph(dc, sh, p.glyph(), D2D_RECT_F { left: tx + 5.0, top: bar_y, right: tx + 23.0, bottom: bar_y + bar_h }, 12.0, white, false);
+                    draw_glyph(dc, sh, p.glyph(), D2D_RECT_F { left: tx + 5.0, top: bar_y, right: tx + 23.0, bottom: bar_y + bar_h }, 12.0, self.icon_color(s, p.color(), white), false);
                     if let Some(fmt) = sh.text_format(&s.font_family, 11.5, TextWeight::SemiBold, TextAlign::Left, true, false) {
                         draw_text_fmt(dc, sh, p.label(), &fmt, D2D_RECT_F { left: tx + 24.0, top: bar_y, right: tx + w - 4.0, bottom: bar_y + bar_h }, white, false, false);
                     }
                 } else {
-                    draw_glyph(dc, sh, p.glyph(), tr, 12.5, sec, false);
+                    draw_glyph(dc, sh, p.glyph(), tr, 12.5, self.icon_color(s, p.color(), sec), false);
                 }
                 self.push_hit(tr, HitAct::SelectPage(p));
                 tx += w + 3.0;
             }
         }
 
+        let bottom_reserve = if s.show_clock_in_expanded { 38.0 } else { 14.0 };
         let body = D2D_RECT_F {
             left: rect.left + 16.0,
             top: bar_y + bar_h + 8.0,
             right: rect.right - 16.0,
-            bottom: rect.bottom - 14.0,
+            bottom: rect.bottom - bottom_reserve,
         };
 
         match self.current_page {
@@ -2224,6 +2457,45 @@ impl IslandWindow {
             ExpandedPage::Weather => self.draw_weather_page(dc, sh, body, s, white, sec, faint),
             ExpandedPage::Apps => self.draw_apps_page(dc, sh, body, s, white, faint),
             ExpandedPage::Wallpaper => self.draw_wallpaper_page(dc, sh, body, s, white, sec, faint),
+        }
+
+        // Bottom Time Capsule bar (re-uses the collapsed capsule cleanly at bottom of expanded panel)
+        if s.show_clock_in_expanded {
+            let cap_w = ((rect.right - rect.left) - 48.0).clamp(180.0, 290.0);
+            let cap_cx = (rect.left + rect.right) * 0.5;
+            let cap_r = D2D_RECT_F {
+                left: cap_cx - cap_w * 0.5,
+                top: rect.bottom - 30.0,
+                right: cap_cx + cap_w * 0.5,
+                bottom: rect.bottom - 8.0,
+            };
+            let cap_bg = if s.surface_style == SurfaceStyle::MaterialTonal {
+                d2d_color(Rgb::new(32, 36, 46), 0.72)
+            } else {
+                d2d_color(Rgb::WHITE, 0.08)
+            };
+            unsafe {
+                if let Some(cb) = solid_brush(dc, cap_bg) {
+                    dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: cap_r, radiusX: 11.0, radiusY: 11.0 }, &cb);
+                }
+            }
+            let clock = self.format_clock_text(s);
+            let wx = self.idle_weather_suffix(s);
+            let bat = BatteryService::current_percent()
+                .map(|(pct, chg)| if chg { format!("⚡ {pct}%") } else { format!("{pct}%") })
+                .unwrap_or_default();
+            let mut parts = vec![clock];
+            if !wx.is_empty() {
+                parts.push(wx);
+            }
+            if !bat.is_empty() {
+                parts.push(bat);
+            }
+            let capsule_txt = parts.join("  ·  ");
+            if let Some(fmt) = sh.text_format(&s.font_family, 11.5, TextWeight::SemiBold, TextAlign::Center, true, false) {
+                draw_text_fmt(dc, sh, &capsule_txt, &fmt, cap_r, d2d_color(Rgb::WHITE, 0.88), true, shadow);
+            }
+            self.push_hit(cap_r, HitAct::PillClick);
         }
     }
 
@@ -2268,8 +2540,9 @@ impl IslandWindow {
         // Top media row
         let media_h = 84.0;
         let media_r = D2D_RECT_F { left: body.left, top: top_y, right: body.right, bottom: top_y + media_h };
+        let card_col = self.card_brush_color(s);
         unsafe {
-            if let Some(card) = solid_brush(dc, d2d_color(Rgb::WHITE, 0.06)) {
+            if let Some(card) = solid_brush(dc, card_col) {
                 dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: media_r, radiusX: 16.0, radiusY: 16.0 }, &card);
             }
         }
@@ -2921,6 +3194,7 @@ impl IslandWindow {
                 self.needs_redraw = true;
             }
             HitAct::OpenSettings => self.open_settings(),
+            HitAct::QuitApp => self.quit_app(),
             HitAct::MediaPrev => self.media.previous(),
             HitAct::MediaPlayPause => self.media.toggle_play_pause(),
             HitAct::MediaNext => self.media.next(),
@@ -3170,6 +3444,8 @@ unsafe extern "system" fn island_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            st.last_activity_at = Instant::now();
+            st.auto_hidden = false;
             if !st.pointer_inside {
                 st.pointer_inside = true;
                 st.hover_collapse_at = None;
@@ -3515,6 +3791,10 @@ unsafe extern "system" fn island_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_APP_SETTINGS_QUIT => {
+            st.quit_app();
+            LRESULT(0)
+        }
         WM_APP_OPEN_SETTINGS => {
             st.open_settings();
             LRESULT(0)
@@ -3528,5 +3808,238 @@ unsafe extern "system" fn island_wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn enable_hi_res_timer() {
+    unsafe {
+        if let Ok(hmod) = LoadLibraryW(w!("winmm.dll")) {
+            if let Some(proc_fn) = GetProcAddress(hmod, windows::core::s!("timeBeginPeriod")) {
+                let func: extern "system" fn(u32) -> u32 = std::mem::transmute(proc_fn);
+                let _ = func(1);
+            }
+        }
+    }
+}
+
+impl IslandWindow {
+    /// Renders clean showcase screenshots into `out_dir` and exits without blocking.
+    pub fn dump_screenshots(out_dir: &Path) -> bool {
+        use crate::settings::IslandMode;
+        let _ = std::fs::create_dir_all(out_dir);
+        let shared = match D2dShared::new() {
+            Ok(s) => Rc::new(RefCell::new(s)),
+            Err(_) => return false,
+        };
+        let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+        let cls = w!("DislandRustIslandWindow");
+        ISLAND_CLASS_ONCE.call_once(|| unsafe {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpszClassName: cls,
+                hInstance: hinst.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                lpfnWndProc: Some(island_wnd_proc),
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+        });
+        let ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+        let Ok(hwnd) = (unsafe {
+            CreateWindowExW(
+                ex_style,
+                cls,
+                w!("Disland Rust"),
+                WS_POPUP,
+                0,
+                0,
+                500,
+                320,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+        }) else {
+            return false;
+        };
+        let mut settings = AppSettings::default();
+        settings.mode = IslandMode::DynamicIsland;
+        settings.material = IslandMaterial::LiquidGlass;
+        settings.glass_engine = GlassEngine::WallpaperCache;
+        settings.surface_style = SurfaceStyle::MaterialTonal;
+        settings.colorful_icons = true;
+        settings.gradient_accent = true;
+        settings.show_clock_in_expanded = true;
+        settings.show_quit_button = true;
+        settings.shadow_strength = 0.45;
+        settings.outline_opacity = 0.24;
+
+        let scale = 1.0f32;
+        let base_w = 480.0f64;
+        let Ok(surface) = WindowSurface::new(&shared.borrow(), hwnd, 480, 320) else {
+            unsafe { let _ = DestroyWindow(hwnd); }
+            return false;
+        };
+        let settings_rc = Rc::new(RefCell::new(settings.clone()));
+        let live_info = Rc::new(RefCell::new(SettingsLiveInfo {
+            glass_status: "Wallpaper Cache blur active (zero GPU overhead)".into(),
+            notif_status: "Mode: Active".into(),
+            update_state: crate::services::updater::UpdateState::UpToDate,
+            update_version: Some("v1.3.0".into()),
+            update_error: None,
+        }));
+        let mut island = Self {
+            hwnd,
+            shared: shared.clone(),
+            surface,
+            settings: settings_rc.clone(),
+            live_info: live_info.clone(),
+            monitor_rect: RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
+            scale_dpi: scale,
+            base_w_dip: base_w,
+            win_h_dip: 320.0,
+            pill_bounds: D2D_RECT_F::default(),
+            bubble_bounds: None,
+            ctrl: StateController::new(),
+            hidden: false,
+            current_page: ExpandedPage::Home,
+            spring_w: Spring::new(200.0, 420.0, 30.0),
+            spring_h: Spring::new(34.0, 420.0, 30.0),
+            spring_r: Spring::new(17.0, 420.0, 30.0),
+            spring_notch: Spring::new(0.0, 420.0, 30.0),
+            spring_expand: Spring::new(0.0, 420.0, 30.0),
+            adaptive_opacity: 1.0,
+            adaptive_target: 1.0,
+            auto_hidden: false,
+            last_activity_at: Instant::now(),
+            tick_interval_ms: 16,
+            last_frame_at: Instant::now(),
+            pointer_inside: false,
+            mouse_tracked: false,
+            hover_expand_at: None,
+            hover_collapse_at: None,
+            drag_volume: None,
+            drag_seek: None,
+            shelf_drag_candidate: None,
+            scrolls: PageScrolls::default(),
+            scrollable_area: None,
+            last_wheel_at: Instant::now(),
+            last_wheel_flip_at: Instant::now(),
+            wheel_accum: 0.0,
+            gpu_blur: None,
+            gpu_blur_tried: true,
+            gpu_blur_probe_failed: false,
+            capture: ScreenCapture::new(),
+            exclude_from_capture: false,
+            is_app_behind: false,
+            is_fullscreen_behind: false,
+            eq_bars: [0.65, 0.90, 0.50, 0.78],
+            brightness_pct: 70,
+            info_banner: None,
+            battery_banner: None,
+            active_notif_banner: None,
+            alarm_ringing_label: None,
+            shelf_drop_hover: false,
+            prev_fg_hwnd: None,
+            typing_active: false,
+            todo_input: TextInput::new(false, 64),
+            note_input: TextInput::new(true, 512),
+            shelf_icons: HashMap::new(),
+            hover_id: None,
+            hits: Vec::new(),
+            settings_win: None,
+            whats_new_win: None,
+            tray: None,
+            win_watcher: None,
+            drop_queue: Arc::new(ShelfDropQueue::default()),
+            _drop_reg: None,
+            hotkey: Hotkey::new(HOTKEY_ID),
+            volume: VolumeService::new(hwnd),
+            volume_keys: VolumeKeyHook::new(hwnd),
+            brightness: None,
+            battery: BatteryService::new(),
+            audio_meter: AudioMeter::new(),
+            media: MediaService::new(hwnd),
+            motion_art: MotionArtworkService::new(hwnd),
+            privacy: PrivacyService::new(hwnd),
+            timer: TimerService::new(),
+            stopwatch: StopwatchService::new(),
+            alarms: AlarmService::new(),
+            status: StatusService::new(hwnd),
+            focus: FocusService::new(),
+            clipboard: ClipboardWatcher::new(),
+            keyboard: KeyboardWatcher::new(),
+            devices: DeviceService::new(hwnd),
+            notes: NotesService::load(),
+            shelf: ShelfService::load(),
+            calendar: CalendarService::new(hwnd),
+            notifications: NotificationService::new(hwnd),
+            weather: WeatherService::new(hwnd),
+            wallpaper: WallpaperEngineService::new(),
+            updater: UpdateService::new(hwnd),
+            last_slow_poll: Instant::now(),
+            last_wallpaper_poll: Instant::now(),
+            last_clock_key: u32::MAX,
+            needs_redraw: true,
+        };
+
+        // 1. Collapsed pill screenshot (paint twice so flip-sequential backbuffer has frame)
+        let (cw, ch, cr) = island.compute_collapsed_size(IslandView::Clock);
+        island.spring_w.value = cw;
+        island.spring_h.value = ch;
+        island.spring_r.value = cr;
+        island.spring_notch.value = 0.0;
+        island.spring_expand.value = 0.0;
+        island.ctrl.is_expanded = false;
+        island.surface.resize(480, 96);
+        island.win_h_dip = 96.0;
+        island.paint(Instant::now());
+        island.paint(Instant::now());
+        let ok1 = island.surface.capture_bgra().is_some_and(|(bgra, w, h)| {
+            crate::ui::d2d::save_png_file(
+                &out_dir.join("island-collapsed.png"),
+                &bgra,
+                w,
+                h,
+                true,
+                Some((70, 0, 340, 72)),
+            )
+        });
+
+        // 2. Expanded Home screenshot
+        island.ctrl.is_expanded = true;
+        let eh = island.expanded_height();
+        let ew = island.expanded_width(&settings);
+        island.spring_w.value = ew;
+        island.spring_h.value = eh;
+        island.spring_r.value = ISLAND_EXP_RADIUS;
+        island.spring_expand.value = 1.0;
+        island.surface.resize(480, (eh as u32) + 32);
+        island.win_h_dip = eh + 32.0;
+        island.paint(Instant::now());
+        island.paint(Instant::now());
+        let ok2 = island.surface.capture_bgra().is_some_and(|(bgra, w, h)| {
+            crate::ui::d2d::save_png_file(
+                &out_dir.join("island-expanded.png"),
+                &bgra,
+                w,
+                h,
+                true,
+                None,
+            )
+        });
+
+        // 3. Settings screenshot
+        let ok3 = if let Some(sw) = SettingsWindow::open(hwnd, shared, settings_rc, live_info) {
+            let res = sw.dump_png(&out_dir.join("settings.png"));
+            unsafe { let _ = DestroyWindow(sw.hwnd); }
+            res
+        } else {
+            false
+        };
+
+        unsafe { let _ = DestroyWindow(hwnd); }
+        ok1 && ok2 && ok3
     }
 }

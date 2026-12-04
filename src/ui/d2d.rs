@@ -323,9 +323,14 @@ pub struct WindowSurface {
     dcomp: Option<(IDCompositionTarget, IDCompositionVisual)>,
     pub width_px: u32,
     pub height_px: u32,
+    current_dpi: f32,
     bitmap_cache: HashMap<(usize, u32, u32), ID2D1Bitmap1>,
     capture_bitmap: Option<ID2D1Bitmap1>,
+    capture_dpi: f32,
     blur_effect: Option<ID2D1Effect>,
+    wp_cache_key: Option<(String, i32)>,
+    wp_blurred: Option<(ID2D1Bitmap1, u32, u32)>,
+    wp_last_check: Option<std::time::Instant>,
 }
 
 impl WindowSurface {
@@ -427,9 +432,14 @@ impl WindowSurface {
                 dcomp,
                 width_px: w,
                 height_px: h,
+                current_dpi: 96.0,
                 bitmap_cache: HashMap::new(),
                 capture_bitmap: None,
+                capture_dpi: 96.0,
                 blur_effect,
+                wp_cache_key: None,
+                wp_blurred: None,
+                wp_last_check: None,
             })
         }
     }
@@ -453,7 +463,8 @@ impl WindowSurface {
         }
     }
 
-    pub fn begin_draw(&self, effective_dpi: f32) -> bool {
+    pub fn begin_draw(&mut self, effective_dpi: f32) -> bool {
+        self.current_dpi = effective_dpi;
         unsafe {
             let Ok(surface) = self.swap_chain.GetBuffer::<IDXGISurface>(0) else {
                 return false;
@@ -527,12 +538,13 @@ impl WindowSurface {
         let need_recreate = match &self.capture_bitmap {
             Some(b) => unsafe {
                 let sz = b.GetPixelSize();
-                sz.width != pw || sz.height != ph
+                sz.width != pw || sz.height != ph || (self.capture_dpi - self.current_dpi).abs() > 0.5
             },
             None => true,
         };
         if need_recreate {
-            self.capture_bitmap = create_d2d_bitmap(&self.dc, pixels, pw, ph);
+            self.capture_bitmap = create_d2d_bitmap_dpi(&self.dc, pixels, pw, ph, self.current_dpi);
+            self.capture_dpi = self.current_dpi;
         } else if let Some(ref b) = self.capture_bitmap {
             unsafe {
                 let _ = b.CopyFromMemory(None, pixels.as_ptr() as *const _, pw * 4);
@@ -595,6 +607,347 @@ impl WindowSurface {
             );
         }
     }
+
+    pub fn ensure_wallpaper_blur(&mut self, blur_radius_px: f32) {
+        let bucket = (blur_radius_px.round() as i32).clamp(1, 60);
+        let now = std::time::Instant::now();
+        if let Some((_, b)) = self.wp_cache_key {
+            if b == bucket
+                && self.wp_blurred.is_some()
+                && self.wp_last_check.is_some_and(|t| now.duration_since(t).as_secs() < 3)
+            {
+                return;
+            }
+        }
+        self.wp_last_check = Some(now);
+        let Some(path) = current_wallpaper_path() else {
+            return;
+        };
+        if self.wp_cache_key.as_ref().is_some_and(|(p, b)| p == &path && *b == bucket)
+            && self.wp_blurred.is_some()
+        {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let Some(art) = crate::services::artwork::Artwork::decode(&bytes, 1280) else {
+            return;
+        };
+        let w = art.still.width;
+        let h = art.still.height;
+        let Some(src_bmp) = create_d2d_bitmap(&self.dc, &art.still.pixels, w, h) else {
+            return;
+        };
+        let target_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        unsafe {
+            let Ok(dst_bmp) = self.dc.CreateBitmap(
+                windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                    width: w,
+                    height: h,
+                },
+                None,
+                0,
+                &target_props,
+            ) else {
+                return;
+            };
+            self.dc.SetTarget(&dst_bmp);
+            self.dc.SetDpi(96.0, 96.0);
+            self.dc.SetTransform(&Matrix3x2::identity());
+            self.dc.BeginDraw();
+            self.dc.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            }));
+            if let Some(ref eff) = self.blur_effect {
+                let std_dev = (blur_radius_px / 3.0).max(0.01);
+                let _ = eff.SetValue(
+                    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                    windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_FLOAT,
+                    &std_dev.to_ne_bytes(),
+                );
+                eff.SetInput(0, &src_bmp, true);
+                if let Ok(out_img) = eff.GetOutput() {
+                    self.dc.DrawImage(
+                        &out_img,
+                        Some(&Vector2 { X: 0.0, Y: 0.0 }),
+                        Some(&D2D_RECT_F {
+                            left: 0.0,
+                            top: 0.0,
+                            right: w as f32,
+                            bottom: h as f32,
+                        }),
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        D2D1_COMPOSITE_MODE_SOURCE_OVER,
+                    );
+                }
+            } else {
+                ID2D1RenderTarget::DrawBitmap(
+                    &self.dc,
+                    &src_bmp,
+                    Some(&D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: w as f32,
+                        bottom: h as f32,
+                    }),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+            let _ = self.dc.EndDraw(None, None);
+            self.dc.SetTarget(None);
+            self.wp_cache_key = Some((path, bucket));
+            self.wp_blurred = Some((dst_bmp, w, h));
+        }
+    }
+
+    pub fn draw_wallpaper_blurred(
+        &self,
+        screen_rect: RECT,
+        mon_rect: RECT,
+        dest_rect: D2D_RECT_F,
+        opacity: f32,
+    ) -> bool {
+        let Some((ref bmp, bw, bh)) = self.wp_blurred else {
+            return false;
+        };
+        let mon_w = (mon_rect.right - mon_rect.left).max(1) as f32;
+        let mon_h = (mon_rect.bottom - mon_rect.top).max(1) as f32;
+        let u0 = ((screen_rect.left - mon_rect.left) as f32 / mon_w).clamp(0.0, 1.0);
+        let v0 = ((screen_rect.top - mon_rect.top) as f32 / mon_h).clamp(0.0, 1.0);
+        let u1 = ((screen_rect.right - mon_rect.left) as f32 / mon_w).clamp(u0 + 0.001, 1.0);
+        let v1 = ((screen_rect.bottom - mon_rect.top) as f32 / mon_h).clamp(v0 + 0.001, 1.0);
+        let src_rect = D2D_RECT_F {
+            left: u0 * bw as f32,
+            top: v0 * bh as f32,
+            right: u1 * bw as f32,
+            bottom: v1 * bh as f32,
+        };
+        unsafe {
+            ID2D1RenderTarget::DrawBitmap(
+                &self.dc,
+                bmp,
+                Some(&dest_rect),
+                opacity.clamp(0.0, 1.0),
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                Some(&src_rect),
+            );
+        }
+        true
+    }
+
+    /// Reads back buffer 0 of the DXGI swapchain surface as premultiplied BGRA8.
+    pub fn capture_bgra(&self) -> Option<(Vec<u8>, u32, u32)> {
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_MAP_OPTIONS_READ,
+        };
+        let w = self.width_px;
+        let h = self.height_px;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        unsafe {
+            let surface: IDXGISurface = self.swap_chain.GetBuffer(0).ok()?;
+            let dxgi_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            let src_bmp = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&dxgi_props)).ok()?;
+            let staging_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            let staging = self
+                .dc
+                .CreateBitmap(
+                    windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                        width: w,
+                        height: h,
+                    },
+                    None,
+                    0,
+                    &staging_props,
+                )
+                .ok()?;
+            staging.CopyFromBitmap(None, &src_bmp, None).ok()?;
+            let mapped = staging.Map(D2D1_MAP_OPTIONS_READ).ok()?;
+            let pitch = mapped.pitch as usize;
+            let row_bytes = (w * 4) as usize;
+            let mut out = vec![0u8; row_bytes * h as usize];
+            for y in 0..h as usize {
+                std::ptr::copy_nonoverlapping(
+                    mapped.bits.add(y * pitch),
+                    out.as_mut_ptr().add(y * row_bytes),
+                    row_bytes,
+                );
+            }
+            let _ = staging.Unmap();
+            Some((out, w, h))
+        }
+    }
+}
+
+/// Saves premultiplied BGRA pixels to a PNG file via WIC.
+/// When `composite_wallpaper` is true, composites pixels onto a dark studio gradient backdrop.
+pub fn save_png_file(
+    path: &std::path::Path,
+    bgra: &[u8],
+    w: u32,
+    h: u32,
+    composite_wallpaper: bool,
+    crop: Option<(u32, u32, u32, u32)>,
+) -> bool {
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
+        IWICImagingFactory, WICBitmapEncoderNoCache,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    const GENERIC_WRITE_ACCESS: u32 = 0x4000_0000;
+
+    if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+        return false;
+    }
+    let (cx, cy, cw, ch) = crop.unwrap_or((0, 0, w, h));
+    let cx = cx.min(w.saturating_sub(1));
+    let cy = cy.min(h.saturating_sub(1));
+    let cw = cw.min(w - cx).max(1);
+    let ch = ch.min(h - cy).max(1);
+
+    let mut flat = vec![0u8; (cw * ch * 4) as usize];
+    for row in 0..ch {
+        let sy = cy + row;
+        let fy = row as f32 / ch.max(1) as f32;
+        for col in 0..cw {
+            let sx = cx + col;
+            let fx = col as f32 / cw.max(1) as f32;
+            let si = ((sy * w + sx) * 4) as usize;
+            let di = ((row * cw + col) * 4) as usize;
+            let sb = bgra[si] as f32;
+            let sg = bgra[si + 1] as f32;
+            let sr = bgra[si + 2] as f32;
+            let sa = bgra[si + 3] as f32 / 255.0;
+            if composite_wallpaper {
+                // Sleek deep indigo/slate desktop backdrop
+                let bg_b = (42.0 + 36.0 * fx + 24.0 * (1.0 - fy)).clamp(0.0, 255.0);
+                let bg_g = (22.0 + 26.0 * (1.0 - fx) + 18.0 * fy).clamp(0.0, 255.0);
+                let bg_r = (26.0 + 28.0 * fx + 12.0 * (1.0 - fy)).clamp(0.0, 255.0);
+                let inv = 1.0 - sa;
+                flat[di] = (sb + bg_b * inv).clamp(0.0, 255.0) as u8;
+                flat[di + 1] = (sg + bg_g * inv).clamp(0.0, 255.0) as u8;
+                flat[di + 2] = (sr + bg_r * inv).clamp(0.0, 255.0) as u8;
+                flat[di + 3] = 255;
+            } else if sa > 0.001 {
+                flat[di] = (sb / sa).clamp(0.0, 255.0) as u8;
+                flat[di + 1] = (sg / sa).clamp(0.0, 255.0) as u8;
+                flat[di + 2] = (sr / sa).clamp(0.0, 255.0) as u8;
+                flat[di + 3] = bgra[si + 3];
+            }
+        }
+    }
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let wide_path: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let Ok(factory) =
+            CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+        else {
+            return false;
+        };
+        let Ok(stream) = factory.CreateStream() else {
+            return false;
+        };
+        if stream
+            .InitializeFromFilename(
+                windows::core::PCWSTR(wide_path.as_ptr()),
+                GENERIC_WRITE_ACCESS,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        let Ok(encoder) = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()) else {
+            return false;
+        };
+        if encoder.Initialize(&stream, WICBitmapEncoderNoCache).is_err() {
+            return false;
+        }
+        let mut frame = None;
+        if encoder.CreateNewFrame(&mut frame, std::ptr::null_mut()).is_err() {
+            return false;
+        }
+        let Some(frame) = frame else {
+            return false;
+        };
+        if frame.Initialize(None).is_err() {
+            return false;
+        }
+        let _ = frame.SetSize(cw, ch);
+        let mut fmt = GUID_WICPixelFormat32bppBGRA;
+        let _ = frame.SetPixelFormat(&mut fmt);
+        if frame.WritePixels(ch, cw * 4, &flat).is_err() {
+            return false;
+        }
+        if frame.Commit().is_err() {
+            return false;
+        }
+        encoder.Commit().is_ok()
+    }
+}
+
+fn current_wallpaper_path() -> Option<String> {
+    let mut buf = [0u16; 520];
+    let ok = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+            windows::Win32::UI::WindowsAndMessaging::SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            Some(buf.as_mut_ptr() as *mut _),
+            Default::default(),
+        )
+        .is_ok()
+    };
+    if !ok {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let path = String::from_utf16_lossy(&buf[..len]);
+    if path.trim().is_empty() {
+        None
+    } else {
+        Some(path)
+    }
 }
 
 fn create_d2d_bitmap(
@@ -602,6 +955,16 @@ fn create_d2d_bitmap(
     pixels: &[u8],
     w: u32,
     h: u32,
+) -> Option<ID2D1Bitmap1> {
+    create_d2d_bitmap_dpi(dc, pixels, w, h, 96.0)
+}
+
+fn create_d2d_bitmap_dpi(
+    dc: &ID2D1DeviceContext,
+    pixels: &[u8],
+    w: u32,
+    h: u32,
+    dpi: f32,
 ) -> Option<ID2D1Bitmap1> {
     if w == 0 || h == 0 || pixels.len() < (w * h * 4) as usize {
         return None;
@@ -611,8 +974,8 @@ fn create_d2d_bitmap(
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
             alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
         },
-        dpiX: 96.0,
-        dpiY: 96.0,
+        dpiX: dpi,
+        dpiY: dpi,
         ..Default::default()
     };
     unsafe {
@@ -706,8 +1069,68 @@ pub fn draw_glyph(
     color: D2D1_COLOR_F,
     shadow: bool,
 ) {
+    use crate::ui::icons::{draw_icon, IconKind};
+    let mapped = match glyph {
+        "\u{E80F}" => Some(IconKind::Home),
+        "\u{EA8F}" | "\u{E789}" => Some(IconKind::Bell),
+        "\u{E787}" => Some(IconKind::Calendar),
+        "\u{E762}" | "\u{E9D5}" => Some(IconKind::Todo),
+        "\u{E70B}" => Some(IconKind::Notes),
+        "\u{E8B7}" => Some(IconKind::Shelf),
+        "\u{E753}" | "\u{E706}" | "\u{E707}" => Some(IconKind::Sun),
+        "\u{E71D}" | "\u{E8B3}" => Some(IconKind::Apps),
+        "\u{E91B}" => Some(IconKind::Wallpaper),
+        "\u{E713}" => Some(IconKind::Gear),
+        "\u{E7E8}" => Some(IconKind::Power),
+        "\u{E73E}" => Some(IconKind::Check),
+        "\u{E711}" => Some(IconKind::Close),
+        "\u{E767}" => Some(IconKind::Volume),
+        "\u{E74F}" => Some(IconKind::VolumeMute),
+        "\u{E83F}" | "\u{EBB6}" | "\u{E83E}" => Some(IconKind::Battery),
+        "\u{E916}" => Some(IconKind::Timer),
+        "\u{E720}" => Some(IconKind::Mic),
+        "\u{EC54}" => Some(IconKind::MicMute),
+        "\u{E714}" => Some(IconKind::Camera),
+        "\u{E768}" => Some(IconKind::Play),
+        "\u{E769}" => Some(IconKind::Pause),
+        "\u{E892}" => Some(IconKind::Previous),
+        "\u{E893}" => Some(IconKind::Next),
+        "\u{E8C8}" => Some(IconKind::Clipboard),
+        "\u{E77F}" => Some(IconKind::Paste),
+        "\u{E72E}" => Some(IconKind::Lock),
+        "\u{E7F6}" | "\u{E962}" | "\u{E765}" | "\u{E7FC}" | "\u{E8EA}" | "\u{E88E}"
+        | "\u{E7F4}" | "\u{E839}" | "\u{E701}" | "\u{E871}" | "\u{E705}" | "\u{E708}"
+        | "\u{E895}" => Some(IconKind::Device),
+        "\u{E8D6}" => Some(IconKind::Music),
+        _ => None,
+    };
+    if let Some(kind) = mapped {
+        if shadow {
+            let sr = D2D_RECT_F {
+                left: rect.left,
+                top: rect.top + 1.0,
+                right: rect.right,
+                bottom: rect.bottom + 1.0,
+            };
+            draw_icon(
+                dc,
+                shared,
+                kind,
+                sr,
+                size,
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.55 * color.a,
+                },
+            );
+        }
+        draw_icon(dc, shared, kind, rect, size, color);
+        return;
+    }
     if let Some(fmt) = shared.text_format(
-        "Segoe Fluent Icons",
+        "Segoe MDL2 Assets",
         size,
         TextWeight::Normal,
         TextAlign::Center,

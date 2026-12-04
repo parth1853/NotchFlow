@@ -134,6 +134,7 @@ impl GpuBlurBackdrop {
         let blur = unsafe { device3.CreateGaussianBlurEffect().map_err(|e| format!("{e}"))? };
 
         unsafe {
+            let _ = blur.SetBorderMode(windows::Win32::Graphics::Direct2D::Common::D2D1_BORDER_MODE_HARD);
             let _ = blur_container.SetEffect(&blur);
             let _ = root.AddVisual(&blur_container, false, None);
             let _ = root.SetClip(&clip);

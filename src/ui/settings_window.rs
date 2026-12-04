@@ -7,7 +7,7 @@ use crate::services::updater::{self, UpdateState};
 use crate::services::{hotkey, startup, weather};
 use crate::settings::{
     AccentSource, Alarm, AppSettings, ClockFormat, GlassEngine, IdleStyle, IslandMaterial,
-    IslandMode, PageNavigation, TemperatureUnit,
+    IslandMode, PageNavigation, SurfaceStyle, TemperatureUnit,
 };
 use crate::ui::d2d::{
     d2d_color, draw_glyph, draw_text_fmt, solid_brush, D2dShared, TextAlign, TextWeight,
@@ -45,14 +45,16 @@ pub const WM_APP_SETTINGS_OPEN_WHATS_NEW: u32 = WM_APP + 53;
 pub const WM_APP_SETTINGS_CHECK_NOTIF: u32 = WM_APP + 54;
 const WM_APP_CITIES_LOADED: u32 = WM_APP + 55;
 const WM_APP_APPS_LOADED: u32 = WM_APP + 56;
+pub const WM_APP_SETTINGS_QUIT: u32 = WM_APP + 57;
 
 const SAVE_TIMER_ID: usize = 9001;
 const CARET_TIMER_ID: usize = 9002;
 const SIDEBAR_W: f32 = 168.0;
 const BOTTOM_H: f32 = 52.0;
 
-const SWATCHES: [&str; 8] = [
+const SWATCHES: [&str; 12] = [
     "#0A84FF", "#5E5CE6", "#BF5AF2", "#FF375F", "#FF9F0A", "#FFD60A", "#30D158", "#64D2FF",
+    "#FF6B6B", "#A8FF78", "#00E5FF", "#E040FB",
 ];
 
 #[derive(Debug, Clone)]
@@ -95,7 +97,10 @@ enum HitAction {
     Toggle(ToggleId),
     SetMode(IslandMode),
     SetMaterial(IslandMaterial),
+    SetSurfaceStyle(SurfaceStyle),
     SetGlassEngine(GlassEngine),
+    ApplyAnimPreset(f64, f64),
+    QuitApp,
     SetAccent(AccentSource),
     SetCustomHex(String),
     SetFont(String),
@@ -131,6 +136,11 @@ enum HitAction {
 #[derive(Clone, Copy)]
 enum ToggleId {
     TextShadow,
+    ColorfulIcons,
+    GradientAccent,
+    ShowClockInExpanded,
+    ShowQuitButton,
+    AutoHideIdle,
     AdaptiveBackground,
     SolidWhenExpanded,
     ShowSeconds,
@@ -174,6 +184,7 @@ enum SliderId {
     GlassTint,
     GlassShine,
     Scale,
+    ExpandedWidth,
     Roundness,
     OutlineWidth,
     OutlineOpacity,
@@ -182,6 +193,7 @@ enum SliderId {
     BgTint,
     HoverDelay,
     CollapseDelay,
+    AutoHideDelay,
     AnimSpeed,
     Bounciness,
     NotifDuration,
@@ -405,6 +417,25 @@ impl SettingsWindow {
         unsafe {
             let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false);
         }
+    }
+
+    pub fn dump_png(&self, path: &std::path::Path) -> bool {
+        unsafe {
+            let ptr = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+                self.hwnd,
+                windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+            ) as *mut SettingsState;
+            if ptr.is_null() {
+                return false;
+            }
+            let st = &mut *ptr;
+            st.paint();
+            st.paint();
+            if let Some((bgra, w, h)) = st.surface.capture_bgra() {
+                return crate::ui::d2d::save_png_file(path, &bgra, w, h, false, None);
+            }
+        }
+        false
     }
 }
 
@@ -1055,6 +1086,7 @@ impl SettingsState {
                     [
                         ("Auto", settings_snap.glass_engine == GlassEngine::Auto, HitAction::SetGlassEngine(GlassEngine::Auto)),
                         ("GPU", settings_snap.glass_engine == GlassEngine::Gpu, HitAction::SetGlassEngine(GlassEngine::Gpu)),
+                        ("Wallpaper Cache", settings_snap.glass_engine == GlassEngine::WallpaperCache, HitAction::SetGlassEngine(GlassEngine::WallpaperCache)),
                         ("Screen Capture", settings_snap.glass_engine == GlassEngine::ScreenCapture, HitAction::SetGlassEngine(GlassEngine::ScreenCapture)),
                     ]
                 );
@@ -1079,8 +1111,21 @@ impl SettingsState {
                 );
             }
         }
+        choice_row!(
+            Some("Surface style"),
+            [
+                ("Material Tonal", settings_snap.surface_style == SurfaceStyle::MaterialTonal, HitAction::SetSurfaceStyle(SurfaceStyle::MaterialTonal)),
+                ("Classic Black", settings_snap.surface_style == SurfaceStyle::ClassicBlack, HitAction::SetSurfaceStyle(SurfaceStyle::ClassicBlack)),
+                ("Frosted Edge", settings_snap.surface_style == SurfaceStyle::FrostedEdge, HitAction::SetSurfaceStyle(SurfaceStyle::FrostedEdge)),
+            ]
+        );
         check_row!("Text shadow", settings_snap.text_shadow, ToggleId::TextShadow);
+        check_row!("Colorful vector icons", settings_snap.colorful_icons, ToggleId::ColorfulIcons);
+        check_row!("Gradient accents", settings_snap.gradient_accent, ToggleId::GradientAccent);
+        check_row!("Bottom time capsule when expanded", settings_snap.show_clock_in_expanded, ToggleId::ShowClockInExpanded);
+        check_row!("Quick Quit button in island", settings_snap.show_quit_button, ToggleId::ShowQuitButton);
         slider_row!("Scale", settings_snap.island_scale, 0.70, 1.40, 0.05, format!("{:.2}x", settings_snap.island_scale), SliderId::Scale);
+        slider_row!("Expanded width", settings_snap.expanded_width, 380.0, 500.0, 10.0, format!("{:.0} px", settings_snap.expanded_width), SliderId::ExpandedWidth);
         slider_row!("Corner roundness", settings_snap.corner_roundness, 0.25, 1.50, 0.05, format!("{:.2}x", settings_snap.corner_roundness), SliderId::Roundness);
         slider_row!("Outline width", settings_snap.outline_width, 0.0, 3.0, 0.25, format!("{:.2}px", settings_snap.outline_width), SliderId::OutlineWidth);
         slider_row!("Outline opacity", settings_snap.outline_opacity, 0.0, 0.80, 0.05, format!("{:.0}%", settings_snap.outline_opacity * 100.0), SliderId::OutlineOpacity);
@@ -1104,10 +1149,14 @@ impl SettingsState {
                 ("Monochrome", settings_snap.accent_source == AccentSource::Monochrome, HitAction::SetAccent(AccentSource::Monochrome)),
             ]
         );
-        // Swatch row + custom hex input
+        // Swatch row + custom hex input (wrap cleanly when swatches fill row)
         {
             let mut sx = content_x;
             for hex in SWATCHES {
+                if sx + 28.0 > content_x + content_w {
+                    sx = content_x;
+                    y += 32.0;
+                }
                 let id = next_id;
                 next_id += 1;
                 let sr = D2D_RECT_F {
@@ -1149,6 +1198,10 @@ impl SettingsState {
                     is_footer: false,
                 });
                 sx += 31.0;
+            }
+            if sx + 108.0 > content_x + content_w {
+                sx = content_x;
+                y += 32.0;
             }
             let hex_box = D2D_RECT_F {
                 left: sx + 6.0,
@@ -1195,8 +1248,19 @@ impl SettingsState {
         check_row!("Expand on hover", settings_snap.expand_on_hover, ToggleId::ExpandOnHover);
         slider_row!("Hover delay", settings_snap.hover_delay_ms as f64, 0.0, 500.0, 20.0, format!("{} ms", settings_snap.hover_delay_ms), SliderId::HoverDelay);
         slider_row!("Collapse delay", settings_snap.collapse_delay_ms as f64, 0.0, 1000.0, 50.0, format!("{} ms", settings_snap.collapse_delay_ms), SliderId::CollapseDelay);
+        check_row!("Auto-hide idle pill (hover top edge to reveal)", settings_snap.auto_hide_idle, ToggleId::AutoHideIdle);
+        slider_row!("Auto-hide delay", settings_snap.auto_hide_delay_ms as f64, 300.0, 5000.0, 100.0, format!("{} ms", settings_snap.auto_hide_delay_ms), SliderId::AutoHideDelay);
         slider_row!("Animation speed", settings_snap.animation_speed, 0.50, 2.00, 0.05, format!("{:.2}x", settings_snap.animation_speed), SliderId::AnimSpeed);
-        slider_row!("Bounciness", settings_snap.bounciness, 0.0, 0.80, 0.05, format!("{:.0}%", settings_snap.bounciness * 100.0), SliderId::Bounciness);
+        slider_row!("Bounciness", settings_snap.bounciness, 0.0, 0.95, 0.05, format!("{:.0}%", settings_snap.bounciness * 100.0), SliderId::Bounciness);
+        choice_row!(
+            Some("Presets"),
+            [
+                ("Apple Spring", (settings_snap.animation_speed - 1.0).abs() < 0.03 && (settings_snap.bounciness - 0.42).abs() < 0.03, HitAction::ApplyAnimPreset(1.0, 0.42)),
+                ("Bouncy", (settings_snap.animation_speed - 1.05).abs() < 0.03 && (settings_snap.bounciness - 0.72).abs() < 0.03, HitAction::ApplyAnimPreset(1.05, 0.72)),
+                ("Snappy", (settings_snap.animation_speed - 1.35).abs() < 0.03 && (settings_snap.bounciness - 0.20).abs() < 0.03, HitAction::ApplyAnimPreset(1.35, 0.20)),
+                ("Silk", (settings_snap.animation_speed - 0.85).abs() < 0.03 && (settings_snap.bounciness - 0.30).abs() < 0.03, HitAction::ApplyAnimPreset(0.85, 0.30)),
+            ]
+        );
 
         // 6. NOTIFICATIONS
         draw_section(&mut y, "NOTIFICATIONS", "Notifications", &mut self.section_tops, self.scroll_y, &mut sh);
@@ -1774,7 +1838,7 @@ impl SettingsState {
                 D2D_RECT_F {
                     left: 16.0,
                     top: fy + 10.0,
-                    right: self.client_w - 250.0,
+                    right: self.client_w - 344.0,
                     bottom: self.client_h - 10.0,
                 },
                 text_faint,
@@ -1782,6 +1846,12 @@ impl SettingsState {
                 false,
             );
         }
+        let quit_r = D2D_RECT_F {
+            left: self.client_w - 332.0,
+            top: fy + 11.0,
+            right: self.client_w - 236.0,
+            bottom: fy + 41.0,
+        };
         let reset_r = D2D_RECT_F {
             left: self.client_w - 226.0,
             top: fy + 11.0,
@@ -1795,6 +1865,7 @@ impl SettingsState {
             bottom: fy + 41.0,
         };
         for (btn_r, lbl, bg, act) in [
+            (quit_r, "Quit App", d2d_color(Rgb::new(239, 68, 68), 0.78), HitAction::QuitApp),
             (reset_r, "Reset to defaults", d2d_color(Rgb::WHITE, 0.08), HitAction::ResetDefaults),
             (close_r, "Close", accent_col, HitAction::CloseWindow),
         ] {
@@ -1920,6 +1991,7 @@ impl SettingsState {
                 SliderId::GlassTint => s.glass_tint = snapped,
                 SliderId::GlassShine => s.glass_shine = snapped,
                 SliderId::Scale => s.island_scale = snapped,
+                SliderId::ExpandedWidth => s.expanded_width = snapped,
                 SliderId::Roundness => s.corner_roundness = snapped,
                 SliderId::OutlineWidth => s.outline_width = snapped,
                 SliderId::OutlineOpacity => s.outline_opacity = snapped,
@@ -1928,6 +2000,7 @@ impl SettingsState {
                 SliderId::BgTint => s.background_tint = snapped,
                 SliderId::HoverDelay => s.hover_delay_ms = snapped.round() as i32,
                 SliderId::CollapseDelay => s.collapse_delay_ms = snapped.round() as i32,
+                SliderId::AutoHideDelay => s.auto_hide_delay_ms = snapped.round() as i32,
                 SliderId::AnimSpeed => s.animation_speed = snapped,
                 SliderId::Bounciness => s.bounciness = snapped,
                 SliderId::NotifDuration => s.notification_seconds = snapped,
@@ -1993,6 +2066,11 @@ impl SettingsState {
                     let mut s = self.settings.borrow_mut();
                     match tid {
                         ToggleId::TextShadow => s.text_shadow = !s.text_shadow,
+                        ToggleId::ColorfulIcons => s.colorful_icons = !s.colorful_icons,
+                        ToggleId::GradientAccent => s.gradient_accent = !s.gradient_accent,
+                        ToggleId::ShowClockInExpanded => s.show_clock_in_expanded = !s.show_clock_in_expanded,
+                        ToggleId::ShowQuitButton => s.show_quit_button = !s.show_quit_button,
+                        ToggleId::AutoHideIdle => s.auto_hide_idle = !s.auto_hide_idle,
                         ToggleId::AdaptiveBackground => s.adaptive_background = !s.adaptive_background,
                         ToggleId::SolidWhenExpanded => s.solid_when_expanded = !s.solid_when_expanded,
                         ToggleId::ShowSeconds => s.show_seconds = !s.show_seconds,
@@ -2042,10 +2120,31 @@ impl SettingsState {
                 self.notify_change();
                 self.invalidate();
             }
+            HitAction::SetSurfaceStyle(st) => {
+                self.settings.borrow_mut().surface_style = st;
+                self.notify_change();
+                self.invalidate();
+            }
             HitAction::SetGlassEngine(e) => {
                 self.settings.borrow_mut().glass_engine = e;
                 self.notify_change();
                 self.invalidate();
+            }
+            HitAction::ApplyAnimPreset(speed, bounce) => {
+                {
+                    let mut s = self.settings.borrow_mut();
+                    s.animation_speed = speed;
+                    s.bounciness = bounce;
+                }
+                self.notify_change();
+                self.invalidate();
+            }
+            HitAction::QuitApp => {
+                self.settings.borrow().save();
+                unsafe {
+                    let _ = PostMessageW(Some(self.island_hwnd), WM_APP_SETTINGS_QUIT, WPARAM(0), LPARAM(0));
+                    let _ = DestroyWindow(self.hwnd);
+                }
             }
             HitAction::SetAccent(a) => {
                 self.settings.borrow_mut().accent_source = a;

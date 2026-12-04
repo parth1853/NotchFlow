@@ -31,6 +31,21 @@ impl BatteryService {
         }
     }
 
+    pub fn current_percent() -> Option<(i32, bool)> {
+        let mut status = SYSTEM_POWER_STATUS::default();
+        if unsafe { GetSystemPowerStatus(&mut status) }.is_err() {
+            return None;
+        }
+        let has_battery = status.BatteryFlag != 128
+            && status.BatteryFlag != 255
+            && status.BatteryLifePercent <= 100;
+        if has_battery {
+            Some((status.BatteryLifePercent as i32, status.ACLineStatus == 1))
+        } else {
+            None
+        }
+    }
+
     pub fn poll(&mut self) -> Option<(BatteryAlert, i32)> {
         let mut status = SYSTEM_POWER_STATUS::default();
         if unsafe { GetSystemPowerStatus(&mut status) }.is_err() {

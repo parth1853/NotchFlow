@@ -11,6 +11,7 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
 
 ## Table of Contents
 
+- [Screenshots](#screenshots)
 - [Quick Start (For New Users)](#quick-start-for-new-users)
 - [How to Use Disland Rust](#how-to-use-disland-rust)
 - [Features](#features)
@@ -25,6 +26,18 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
 
 ---
 
+## Screenshots
+
+| Collapsed Time Capsule | Expanded Material Tonal Home |
+| :---: | :---: |
+| ![Collapsed Island](docs/screenshots/island-collapsed.png) | ![Expanded Home](docs/screenshots/island-expanded.png) |
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" alt="Disland Rust Settings Window" width="680" />
+</p>
+
+---
+
 ## Quick Start (For New Users)
 
 1. **Download the executable**:
@@ -34,10 +47,9 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
    > **Note on Windows SmartScreen**: Because this standalone binary is not commercially code-signed, Windows Defender SmartScreen may show *"Windows protected your PC"* on the first launch. Click **More info** → **Run anyway** if you choose to run it.
 3. **Look at the top-center of your main monitor**:
    The pill appears immediately showing the clock (or your active media/timer). Outside the pill area, mouse clicks pass transparently through to windows underneath.
-4. **Open Settings**:
-   - **Double-click** the collapsed island pill, **or**
-   - Click the **Settings gear** (`⚙`) in the top-right corner of the expanded island, **or**
-   - Right-click the **Disland Rust** pill icon in the Windows system tray (near your taskbar clock) and click **Settings…**
+4. **Open Settings or Quit**:
+   - **Double-click** the collapsed island pill, click the **Settings gear** in the expanded header bar, or right-click the tray icon → **Settings…**.
+   - Click the **Power/Quit** button in the top-right corner of the expanded island, use **Quit App** in Settings, or right-click the **Tray icon → Exit** to exit cleanly.
 5. **Run at Windows startup (optional)**:
    Right-click the **Disland Rust** tray icon and check **Start with Windows** (or enable it under **System** in Settings).
 
@@ -53,7 +65,9 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
 | **Collapse the island** | Move the cursor away, **Right-click** the pill, or press `Esc` |
 | **Switch expanded pages** | Click tabs/dots at the top, or **Scroll wheel / Touchpad swipe** over the expanded header/non-scrolling area |
 | **Open Settings** | **Double-click** the pill, click the **gear icon** (`⚙`) when expanded, or right-click the **Tray icon → Settings…** |
-| **Hide / Show the island** | Press `Ctrl + Alt + I` *(customizable in Settings → Hotkeys)* or use the **Tray icon → Hide island** |
+| **Hide / Show manually** | Press `Ctrl + Alt + I` *(customizable in Settings → Hotkeys)* or use **Tray icon → Hide island** |
+| **Auto-hide idle peek** | Enable **Auto-hide idle pill** in **Settings → Animation** — idle pill tucks away after your delay and pops back out when hovering the top-center screen edge |
+| **Quit the app** | Click the **Power icon** in the top-right of the expanded island, **Quit App** in Settings, or **Tray icon → Exit** |
 | **Stash files on the shelf** | Drag any file(s) from File Explorer and **drop directly onto the island** |
 | **Drag files back out** | Open the **Shelf** page and click-drag any item (> 6 px) out to another app or Explorer |
 | **Seek media / Change volume** | Click or drag the timeline bar or volume bar on the **Home** page |
@@ -65,16 +79,19 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
 
 ### Shape, Physics & Visual Materials
 
-- **240 Hz Sub-stepped 4-Spring Physics**: Smooth damped-spring interpolation across width, height, corner radius, and Dynamic Island ↔ Notch morphs.
+- **High-Precision 120 Hz / Spring Physics (`timeBeginPeriod(1)`)**: Smooth damped-spring interpolation across width, height, corner radius, capsule-to-expanded content transitions, and Dynamic Island ↔ Notch morphs, plus 1-click Animation Presets (`Apple Spring`, `Bouncy`, `Snappy`, `Silk`).
+- **Crisp Direct2D Vector Icons**: Built-in DPI-scaled vector icon geometry (no missing external icon-font dependencies) with toggleable **Colorful Vector Icons**.
 - **Two Modes**:
   - **Dynamic Island**: Floating capsule centered below the top screen edge.
   - **Notch**: Seamless top-edge notch with flared bezier shoulders.
-- **Three Materials**:
-  - **Opaque**: Crisp solid black backdrop.
+- **Three Surface Styles**: **Material Tonal** *(elevated dark tonal cards & surface)*, **Classic Black**, and **Frosted Edge** *(specular rim & accent outline)*.
+- **Three Materials & Four Glass Engines**:
+  - **Opaque**: Solid tonal or classic black backdrop.
   - **Translucent**: Configurable dark transparency.
-  - **Liquid Glass**: Real-time GPU backdrop blur using DirectComposition (`DwmpCreateSharedThumbnailVisual` + `IDCompositionGaussianBlurEffect`), with automatic `BitBlt` Screen Capture fallback and crash-recovery probe.
+  - **Liquid Glass**: Supports **GPU** (`DwmpCreateSharedThumbnailVisual` + `IDCompositionGaussianBlurEffect` with hard edge clamping), zero-overhead **Wallpaper Cache** *(blurs your wallpaper once into GPU texture cache)*, and DPI-aware **Screen Capture** fallback.
+- **Bottom Time Capsule Morph & Auto-Hide Peek**: Keeps a sleek Time Capsule strip anchored at the bottom of the expanded view during transitions, and optionally auto-hides the idle clock pill until you hover the top-center screen edge.
 - **Adaptive Background**: Automatically softens pill opacity when resting over the desktop wallpaper and returns to full contrast when an application window moves behind it (`SetWinEventHook`).
-- **Customization**: Adjustable scale (`0.70x`–`1.40x`), corner roundness, outline width/opacity, shadow strength, glass blur/tint/shine, custom accent color picker (Auto / Wallpaper / Media App / Custom swatches / Monochrome), and 4 font choices (`Segoe UI Variable Text`, `Segoe UI`, `Bahnschrift`, `Cascadia Mono`).
+- **Deep Customization**: Adjustable scale (`0.70x`–`1.40x`), expanded width (`380`–`500 px`), corner roundness, outline width/opacity, shadow strength, glass blur/tint/shine, toggleable Gradient Accents, 12 curated accent swatches + custom `#RRGGBB` hex input + Wallpaper / Media App / Auto / Monochrome accent sources, and 4 font choices.
 
 ### Collapsed Live Activities & System Alerts
 
@@ -115,6 +132,7 @@ All changes apply live in real time across 19 categorized sections:
 
 - `--settings` — Launches Disland Rust and opens the Settings window immediately (or focuses the Settings window if an instance is already running).
 - `--probe-gpu-blur` — Probes DirectComposition Liquid Glass support and exits (`0` = active with backdrop layers, `2` = DirectComposition initialized with 0 intersecting layers, `1` = GPU blur unavailable).
+- `--dump-screenshots <dir>` — Renders showcase PNGs of collapsed, expanded, and Settings surfaces into `<dir>` via Direct2D/WIC and exits.
 
 ---
 

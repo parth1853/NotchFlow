@@ -23,6 +23,14 @@ pub enum GlassEngine {
     Auto,
     Gpu,
     ScreenCapture,
+    WallpaperCache,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SurfaceStyle {
+    MaterialTonal,
+    ClassicBlack,
+    FrostedEdge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +219,16 @@ pub struct AppSettings {
     pub page_navigation: PageNavigation,
     pub privacy_indicator: bool,
     pub quick_app_icon_size: f64,
+
+    // Material UI, layout & auto-hide touches
+    pub surface_style: SurfaceStyle,
+    pub colorful_icons: bool,
+    pub gradient_accent: bool,
+    pub expanded_width: f64,
+    pub show_clock_in_expanded: bool,
+    pub show_quit_button: bool,
+    pub auto_hide_idle: bool,
+    pub auto_hide_delay_ms: i32,
 }
 
 impl Default for AppSettings {
@@ -300,6 +318,14 @@ impl Default for AppSettings {
             page_navigation: PageNavigation::Tabs,
             privacy_indicator: true,
             quick_app_icon_size: 26.0,
+            surface_style: SurfaceStyle::MaterialTonal,
+            colorful_icons: true,
+            gradient_accent: true,
+            expanded_width: 420.0,
+            show_clock_in_expanded: true,
+            show_quit_button: true,
+            auto_hide_idle: false,
+            auto_hide_delay_ms: 1500,
         }
     }
 }
@@ -397,5 +423,13 @@ impl AppSettings {
         self.top_offset = d.top_offset;
         self.quick_app_icon_size = d.quick_app_icon_size;
         self.page_navigation = d.page_navigation;
+        self.surface_style = d.surface_style;
+        self.colorful_icons = d.colorful_icons;
+        self.gradient_accent = d.gradient_accent;
+        self.expanded_width = d.expanded_width;
+        self.show_clock_in_expanded = d.show_clock_in_expanded;
+        self.show_quit_button = d.show_quit_button;
+        self.auto_hide_idle = d.auto_hide_idle;
+        self.auto_hide_delay_ms = d.auto_hide_delay_ms;
     }
 }

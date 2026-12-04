@@ -54,6 +54,20 @@ fn main() {
         let code = GpuBlurBackdrop::probe_exit_code();
         std::process::exit(code);
     }
+    if let Some(pos) = args.iter().position(|a| a.eq_ignore_ascii_case("--dump-screenshots")) {
+        let dir = args
+            .get(pos + 1)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("docs/screenshots"));
+        unsafe {
+            let ole_ok = OleInitialize(None).is_ok();
+            let ok = IslandWindow::dump_screenshots(&dir);
+            if ole_ok {
+                OleUninitialize();
+            }
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+    }
 
     let open_settings = args.iter().any(|a| a.eq_ignore_ascii_case("--settings"));
 
