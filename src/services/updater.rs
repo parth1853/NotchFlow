@@ -14,8 +14,8 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_APP};
 
 pub const WM_APP_UPDATE_STATE: u32 = WM_APP + 34;
-pub const REPOSITORY: &str = "H7gamer/d-island";
-pub const CURRENT_VERSION: (u32, u32, u32) = (1, 2, 1);
+pub const REPOSITORY: &str = "parth1853/NotchFlow";
+pub const CURRENT_VERSION: (u32, u32, u32) = (1, 3, 0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateState {
@@ -192,7 +192,7 @@ impl UpdateService {
 }
 
 fn run_check(installed: bool, auto_install: bool, manual: bool) -> UpdateOutcome {
-    let ua = format!("DislandRust/{}", UpdateService::current_version_str());
+    let ua = format!("NotchFlow/{}", UpdateService::current_version_str());
     let api_url = format!("https://api.github.com/repos/{REPOSITORY}/releases/latest");
     let resp = match http::get_with_headers(
         &api_url,
@@ -267,7 +267,7 @@ fn run_check(installed: bool, auto_install: bool, manual: bool) -> UpdateOutcome
             let name = a["name"].as_str().unwrap_or("");
             let url = a["browser_download_url"].as_str().unwrap_or("");
             if is_official_download(url)
-                && name.starts_with("D-Island-Setup-")
+                && (name.eq_ignore_ascii_case("NotchFlow.exe") || name.starts_with("NotchFlow-"))
                 && name.ends_with(".exe")
             {
                 inst_name = Some(name.to_string());

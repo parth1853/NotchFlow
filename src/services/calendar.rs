@@ -229,7 +229,7 @@ fn load_ics(
     } else {
         url.to_string()
     };
-    let text = http::get_string(&normalized, "DislandRust/1.2.1", 20_000)?;
+    let text = http::get_string(&normalized, "NotchFlow/1.3.0", 20_000)?;
     Ok(parse_ics_occurrences(&text, from, to))
 }
 

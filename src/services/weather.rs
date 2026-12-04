@@ -14,7 +14,7 @@ use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IMEASURE};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub const WM_APP_WEATHER_UPDATED: u32 = WM_APP + 30;
-const USER_AGENT: &str = "DislandRust/1.2.1 (+https://github.com/H7gamer/d-island)";
+const USER_AGENT: &str = "NotchFlow/1.3.0 (+https://github.com/parth1853/NotchFlow)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeatherKind {

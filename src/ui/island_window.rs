@@ -371,7 +371,7 @@ impl IslandWindow {
         };
 
         let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
-        let cls = w!("DislandRustIslandWindow");
+        let cls = w!("NotchFlowIslandWindow");
         ISLAND_CLASS_ONCE.call_once(|| unsafe {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -389,7 +389,7 @@ impl IslandWindow {
             CreateWindowExW(
                 ex_style,
                 cls,
-                w!("Disland Rust"),
+                w!("NotchFlow"),
                 WS_POPUP | windows::Win32::UI::WindowsAndMessaging::WS_VISIBLE,
                 0,
                 0,
@@ -3832,7 +3832,7 @@ impl IslandWindow {
             Err(_) => return false,
         };
         let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
-        let cls = w!("DislandRustIslandWindow");
+        let cls = w!("NotchFlowIslandWindow");
         ISLAND_CLASS_ONCE.call_once(|| unsafe {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -3849,7 +3849,7 @@ impl IslandWindow {
             CreateWindowExW(
                 ex_style,
                 cls,
-                w!("Disland Rust"),
+                w!("NotchFlow"),
                 WS_POPUP,
                 0,
                 0,

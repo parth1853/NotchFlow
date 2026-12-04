@@ -45,7 +45,7 @@ impl TrayIcon {
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY_CALLBACK;
         nid.hIcon = icon;
-        let tip: Vec<u16> = "Disland Rust".encode_utf16().collect();
+        let tip: Vec<u16> = "NotchFlow".encode_utf16().collect();
         let n = tip.len().min(nid.szTip.len() - 1);
         nid.szTip[..n].copy_from_slice(&tip[..n]);
 

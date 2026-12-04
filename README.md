@@ -1,10 +1,10 @@
-# Disland Rust
+# NotchFlow
 
-A fast, lightweight, native Windows 10/11 Dynamic Island overlay rewritten in **Rust + Win32 + Direct2D + DirectWrite + DirectComposition**.
+A fast, lightweight, native Windows 10/11 Dynamic Island overlay written in **Rust + Win32 + Direct2D + DirectWrite + DirectComposition**.
 
 Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
 
-[![Latest Release](https://img.shields.io/github/v/release/parth1853/d-island-rust)](https://github.com/parth1853/d-island-rust/releases)
+[![Latest Release](https://img.shields.io/github/v/release/parth1853/NotchFlow)](https://github.com/parth1853/NotchFlow/releases)
 [![License](https://img.shields.io/badge/license-D--Island%201.0-blue)](LICENSE.txt)
 
 ---
@@ -13,7 +13,7 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
 
 - [Screenshots](#screenshots)
 - [Quick Start (For New Users)](#quick-start-for-new-users)
-- [How to Use Disland Rust](#how-to-use-disland-rust)
+- [How to Use NotchFlow](#how-to-use-notchflow)
 - [Features](#features)
   - [Shape, Physics & Visual Materials](#shape-physics--visual-materials)
   - [Collapsed Live Activities & System Alerts](#collapsed-live-activities--system-alerts)
@@ -33,7 +33,7 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
 | ![Collapsed Island](docs/screenshots/island-collapsed.png) | ![Expanded Home](docs/screenshots/island-expanded.png) |
 
 <p align="center">
-  <img src="docs/screenshots/settings.png" alt="Disland Rust Settings Window" width="680" />
+  <img src="docs/screenshots/settings.png" alt="NotchFlow Settings Window" width="680" />
 </p>
 
 ---
@@ -41,9 +41,9 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
 ## Quick Start (For New Users)
 
 1. **Download the executable**:
-   Go to the [**Releases page**](https://github.com/parth1853/d-island-rust/releases) and download `disland-rust.exe`.
+   Go to the [**Releases page**](https://github.com/parth1853/NotchFlow/releases) and download `NotchFlow.exe`.
 2. **Run it**:
-   Place `disland-rust.exe` in a folder you want to keep (for example `C:\Tools\DislandRust\disland-rust.exe`) and double-click it to launch.
+   Place `NotchFlow.exe` in a folder you want to keep (for example `C:\Tools\NotchFlow\NotchFlow.exe`) and double-click it to launch.
    > **Note on Windows SmartScreen**: Because this standalone binary is not commercially code-signed, Windows Defender SmartScreen may show *"Windows protected your PC"* on the first launch. Click **More info** → **Run anyway** if you choose to run it.
 3. **Look at the top-center of your main monitor**:
    The pill appears immediately showing the clock (or your active media/timer). Outside the pill area, mouse clicks pass transparently through to windows underneath.
@@ -51,11 +51,11 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
    - **Double-click** the collapsed island pill, click the **Settings gear** in the expanded header bar, or right-click the tray icon → **Settings…**.
    - Click the **Power/Quit** button in the top-right corner of the expanded island, use **Quit App** in Settings, or right-click the **Tray icon → Exit** to exit cleanly.
 5. **Run at Windows startup (optional)**:
-   Right-click the **Disland Rust** tray icon and check **Start with Windows** (or enable it under **System** in Settings).
+   Right-click the **NotchFlow** tray icon and check **Start with Windows** (or enable it under **System** in Settings).
 
 ---
 
-## How to Use Disland Rust
+## How to Use NotchFlow
 
 ### Mouse, Touchpad & Keyboard Controls
 
@@ -130,7 +130,7 @@ All changes apply live in real time across 19 categorized sections:
 
 ## Command-Line Flags
 
-- `--settings` — Launches Disland Rust and opens the Settings window immediately (or focuses the Settings window if an instance is already running).
+- `--settings` — Launches NotchFlow and opens the Settings window immediately (or focuses the Settings window if an instance is already running).
 - `--probe-gpu-blur` — Probes DirectComposition Liquid Glass support and exits (`0` = active with backdrop layers, `2` = DirectComposition initialized with 0 intersecting layers, `1` = GPU blur unavailable).
 - `--dump-screenshots <dir>` — Renders showcase PNGs of collapsed, expanded, and Settings surfaces into `<dir>` via Direct2D/WIC and exits.
 
@@ -138,7 +138,7 @@ All changes apply live in real time across 19 categorized sections:
 
 ## Configuration & Local Data
 
-Disland Rust stores all settings and local data cleanly inside your user profile:
+NotchFlow stores all settings and local data cleanly inside your user profile *(compatible with existing D-Island settings)*:
 
 - **Settings**: `%AppData%\DIsland\settings.json` *(auto-migrates settings from older D-Island releases)*
 - **Error Log**: `%AppData%\DIsland\error.log`
@@ -158,8 +158,8 @@ For full details on network requests (Weather, Apple Music motion artwork, optio
 
 ### Build & Run
 ```powershell
-git clone https://github.com/parth1853/d-island-rust.git
-cd d-island-rust
+git clone https://github.com/parth1853/NotchFlow.git
+cd NotchFlow
 
 # Run unit tests
 cargo test
@@ -168,7 +168,7 @@ cargo test
 cargo build --release
 
 # Launch
-.\target\release\disland-rust.exe
+.\target\release\NotchFlow.exe
 ```
 
 ---

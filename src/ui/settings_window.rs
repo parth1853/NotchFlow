@@ -267,7 +267,7 @@ impl SettingsWindow {
     ) -> Option<Self> {
         unsafe {
             let hinst = GetModuleHandleW(None).ok()?;
-            let cls = w!("DislandRustSettingsWindow");
+            let cls = w!("NotchFlowSettingsWindow");
             CLASS_REG.call_once(|| {
                 let wc = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -290,7 +290,7 @@ impl SettingsWindow {
             let hwnd = CreateWindowExW(
                 Default::default(),
                 cls,
-                w!("Disland Rust Settings"),
+                w!("NotchFlow Settings"),
                 WS_OVERLAPPEDWINDOW,
                 x,
                 y,
@@ -1601,7 +1601,7 @@ impl SettingsState {
                 }
             }
             if let Some(fmt) = sh.text_format("Segoe UI Variable Text", 13.0, TextWeight::Normal, TextAlign::Left, true, false) {
-                draw_text_fmt(&dc, &sh, "Start Disland Rust with Windows", &fmt, D2D_RECT_F { left: content_x + 26.0, top: y, right: content_x + content_w, bottom: y + row_h }, text_primary, false, false);
+                draw_text_fmt(&dc, &sh, "Start NotchFlow with Windows", &fmt, D2D_RECT_F { left: content_x + 26.0, top: y, right: content_x + content_w, bottom: y + row_h }, text_primary, false, false);
             }
             self.hits.push(HitZone { id, rect: r, action: HitAction::ToggleStartup, is_sidebar: false, is_footer: false });
             y += row_h + 2.0;
@@ -1656,7 +1656,7 @@ impl SettingsState {
         draw_section(&mut y, "ABOUT", "About", &mut self.section_tops, self.scroll_y, &mut sh);
         draw_note(
             &mut y,
-            &format!("Disland Rust v{}", updater::UpdateService::current_version_str()),
+            &format!("NotchFlow v{}", updater::UpdateService::current_version_str()),
             text_primary,
             &mut sh,
         );

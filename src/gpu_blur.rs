@@ -74,7 +74,7 @@ impl GpuBlurBackdrop {
     pub fn new() -> Result<Self, String> {
         let create_thumbnail = load_private_api()?;
         let hinstance = unsafe { GetModuleHandleW(None).map_err(|e| format!("{e}"))? };
-        let class_name = w!("DislandRustGpuBlurBackdrop");
+        let class_name = w!("NotchFlowGpuBlurBackdrop");
 
         REGISTER_CLASS.call_once(|| unsafe {
             let wc = WNDCLASSEXW {
@@ -96,7 +96,7 @@ impl GpuBlurBackdrop {
             CreateWindowExW(
                 ex_style,
                 class_name,
-                w!("Disland Rust Glass"),
+                w!("NotchFlow Glass"),
                 WS_POPUP,
                 0,
                 0,

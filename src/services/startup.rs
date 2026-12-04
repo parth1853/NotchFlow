@@ -9,7 +9,7 @@ use windows::Win32::System::Registry::{
 };
 
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const VALUE_NAME: PCWSTR = w!("DislandRust");
+const VALUE_NAME: PCWSTR = w!("NotchFlow");
 
 pub fn is_enabled() -> bool {
     unsafe {

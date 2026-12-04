@@ -72,11 +72,11 @@ fn main() {
     let open_settings = args.iter().any(|a| a.eq_ignore_ascii_case("--settings"));
 
     let mutex_handle = unsafe {
-        match CreateMutexW(None, false, w!("Local\\DislandRustSingleInstance")) {
+        match CreateMutexW(None, false, w!("Local\\NotchFlowSingleInstance")) {
             Ok(h) => {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
                     if open_settings {
-                        if let Ok(hwnd) = FindWindowW(w!("DislandRustIslandWindow"), None) {
+                        if let Ok(hwnd) = FindWindowW(w!("NotchFlowIslandWindow"), None) {
                             if !hwnd.0.is_null() {
                                 let _ = PostMessageW(
                                     Some(hwnd),

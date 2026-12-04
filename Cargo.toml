@@ -1,9 +1,13 @@
 [package]
-name = "disland-rust"
+name = "notchflow"
 version = "1.3.0"
 edition = "2021"
-description = "Native Rust + DirectComposition rewrite of D-Island for Windows 10/11"
+description = "NotchFlow — Native Rust + DirectComposition Dynamic Island overlay for Windows 10/11"
 license-file = "LICENSE.txt"
+
+[[bin]]
+name = "NotchFlow"
+path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

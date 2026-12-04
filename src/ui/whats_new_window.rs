@@ -53,7 +53,7 @@ impl WhatsNewWindow {
     ) -> Result<Self, String> {
         let releases = whats_new::releases_since(updated_from);
         let hinst = unsafe { GetModuleHandleW(None).map_err(|e| format!("{e}"))? };
-        let class_name = w!("DislandRustWhatsNew");
+        let class_name = w!("NotchFlowWhatsNew");
         unsafe {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -71,7 +71,7 @@ impl WhatsNewWindow {
             CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
                 class_name,
-                w!("What's new in Disland Rust"),
+                w!("What's new in NotchFlow"),
                 WS_POPUP,
                 (sx - WIDTH as i32) / 2,
                 (sy - HEIGHT as i32) / 2,
@@ -205,9 +205,9 @@ fn render_hwnd(hwnd: HWND) {
 
         let current = updater::UpdateService::current_version_str();
         let title_str = if st.updated_from.is_some() {
-            "Disland Rust is up to date"
+            "NotchFlow is up to date"
         } else {
-            "What's new in Disland Rust"
+            "What's new in NotchFlow"
         };
         let sub_str = if let Some(u) = st.updated_from {
             format!(
