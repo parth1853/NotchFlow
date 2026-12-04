@@ -4042,4 +4042,347 @@ impl IslandWindow {
         unsafe { let _ = DestroyWindow(hwnd); }
         ok1 && ok2 && ok3
     }
+
+    /// Renders smooth 30fps Direct2D showcase PNG sequences into `out_dir/showcase` and `out_dir/morph`.
+    pub fn dump_demo_frames(out_dir: &Path) -> bool {
+        use crate::services::artwork::{Artwork, DecodedFrame};
+        use crate::services::media::MediaInfo;
+        let showcase_dir = out_dir.join("showcase");
+        let morph_dir = out_dir.join("morph");
+        let _ = std::fs::create_dir_all(&showcase_dir);
+        let _ = std::fs::create_dir_all(&morph_dir);
+
+        let shared = match D2dShared::new() {
+            Ok(s) => Rc::new(RefCell::new(s)),
+            Err(_) => return false,
+        };
+        let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+        let cls = w!("NotchFlowIslandWindow");
+        ISLAND_CLASS_ONCE.call_once(|| unsafe {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpszClassName: cls,
+                hInstance: hinst.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                lpfnWndProc: Some(island_wnd_proc),
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+        });
+        let ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+        let Ok(hwnd) = (unsafe {
+            CreateWindowExW(
+                ex_style,
+                cls,
+                w!("NotchFlow"),
+                WS_POPUP,
+                0,
+                0,
+                520,
+                290,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+        }) else {
+            return false;
+        };
+        let Ok(surface) = WindowSurface::new(&shared.borrow(), hwnd, 520, 290) else {
+            unsafe { let _ = DestroyWindow(hwnd); }
+            return false;
+        };
+
+        let mut settings = AppSettings::default();
+        settings.mode = IslandMode::DynamicIsland;
+        settings.material = IslandMaterial::LiquidGlass;
+        settings.glass_engine = GlassEngine::WallpaperCache;
+        settings.surface_style = SurfaceStyle::MaterialTonal;
+        settings.colorful_icons = true;
+        settings.gradient_accent = true;
+        settings.show_clock_in_expanded = true;
+        settings.show_quit_button = true;
+        settings.shadow_strength = 0.50;
+        settings.outline_opacity = 0.28;
+        settings.outline_width = 1.0;
+
+        let settings_rc = Rc::new(RefCell::new(settings.clone()));
+        let live_info = Rc::new(RefCell::new(SettingsLiveInfo::default()));
+        let mut island = Self {
+            hwnd,
+            shared: shared.clone(),
+            surface,
+            settings: settings_rc.clone(),
+            live_info,
+            monitor_rect: RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
+            scale_dpi: 1.0,
+            base_w_dip: 520.0,
+            win_h_dip: 290.0,
+            pill_bounds: D2D_RECT_F::default(),
+            bubble_bounds: None,
+            ctrl: StateController::new(),
+            hidden: false,
+            current_page: ExpandedPage::Home,
+            spring_w: Spring::new(150.0, 420.0, 28.0),
+            spring_h: Spring::new(34.0, 420.0, 28.0),
+            spring_r: Spring::new(17.0, 420.0, 28.0),
+            spring_notch: Spring::new(0.0, 420.0, 28.0),
+            spring_expand: Spring::new(0.0, 400.0, 24.0),
+            adaptive_opacity: 1.0,
+            adaptive_target: 1.0,
+            auto_hidden: false,
+            last_activity_at: Instant::now(),
+            tick_interval_ms: 8,
+            last_frame_at: Instant::now(),
+            pointer_inside: false,
+            mouse_tracked: false,
+            hover_expand_at: None,
+            hover_collapse_at: None,
+            drag_volume: None,
+            drag_seek: None,
+            shelf_drag_candidate: None,
+            scrolls: PageScrolls::default(),
+            scrollable_area: None,
+            last_wheel_at: Instant::now(),
+            last_wheel_flip_at: Instant::now(),
+            wheel_accum: 0.0,
+            gpu_blur: None,
+            gpu_blur_tried: true,
+            gpu_blur_probe_failed: false,
+            capture: ScreenCapture::new(),
+            exclude_from_capture: false,
+            is_app_behind: false,
+            is_fullscreen_behind: false,
+            eq_bars: [0.35, 0.72, 0.48, 0.85],
+            brightness_pct: 75,
+            info_banner: None,
+            battery_banner: None,
+            active_notif_banner: None,
+            alarm_ringing_label: None,
+            shelf_drop_hover: false,
+            prev_fg_hwnd: None,
+            typing_active: false,
+            todo_input: TextInput::new(false, 64),
+            note_input: TextInput::new(true, 512),
+            shelf_icons: HashMap::new(),
+            hover_id: None,
+            hits: Vec::new(),
+            settings_win: None,
+            whats_new_win: None,
+            tray: None,
+            win_watcher: None,
+            drop_queue: Arc::new(ShelfDropQueue::default()),
+            _drop_reg: None,
+            hotkey: Hotkey::new(HOTKEY_ID),
+            volume: VolumeService::new(hwnd),
+            volume_keys: VolumeKeyHook::new(hwnd),
+            brightness: None,
+            battery: BatteryService::new(),
+            audio_meter: AudioMeter::new(),
+            media: MediaService::new(hwnd),
+            motion_art: MotionArtworkService::new(hwnd),
+            privacy: PrivacyService::new(hwnd),
+            timer: TimerService::new(),
+            stopwatch: StopwatchService::new(),
+            alarms: AlarmService::new(),
+            status: StatusService::new(hwnd),
+            focus: FocusService::new(),
+            clipboard: ClipboardWatcher::new(),
+            keyboard: KeyboardWatcher::new(),
+            devices: DeviceService::new(hwnd),
+            notes: NotesService::load(),
+            shelf: ShelfService::load(),
+            calendar: CalendarService::new(hwnd),
+            notifications: NotificationService::new(hwnd),
+            weather: WeatherService::new(hwnd),
+            wallpaper: WallpaperEngineService::new(),
+            updater: UpdateService::new(hwnd),
+            last_slow_poll: Instant::now(),
+            last_wallpaper_poll: Instant::now(),
+            last_clock_key: u32::MAX,
+            needs_redraw: true,
+        };
+
+        // Create vibrant synthetic album cover artwork (96x96 premultiplied BGRA)
+        let mut art_px = vec![0u8; 96 * 96 * 4];
+        for y in 0..96u32 {
+            for x in 0..96u32 {
+                let fx = x as f32 / 95.0;
+                let fy = y as f32 / 95.0;
+                let dx = fx - 0.5;
+                let dy = fy - 0.5;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let ring = (1.0 - ((dist - 0.28).abs() * 14.0).clamp(0.0, 1.0)) * 0.55;
+                let r = ((120.0 + 135.0 * fx + 80.0 * ring).clamp(0.0, 255.0)) as u8;
+                let g = ((40.0 + 160.0 * fy + 110.0 * ring).clamp(0.0, 255.0)) as u8;
+                let b = ((210.0 - 90.0 * fx + 45.0 * fy).clamp(0.0, 255.0)) as u8;
+                let i = ((y * 96 + x) * 4) as usize;
+                art_px[i] = b;
+                art_px[i + 1] = g;
+                art_px[i + 2] = r;
+                art_px[i + 3] = 255;
+            }
+        }
+        let demo_art = Arc::new(Artwork {
+            still: DecodedFrame { width: 96, height: 96, pixels: art_px },
+            frames: None,
+            delays: None,
+        });
+        let demo_track = MediaInfo {
+            app_id: String::new(),
+            app_name: "Spotify".into(),
+            accent: Rgb::new(0x1D, 0xB9, 0x54),
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            album: "Hurry Up, We're Dreaming".into(),
+            art: Some(demo_art),
+            is_playing: true,
+            can_previous: true,
+            can_next: true,
+            can_seek: true,
+            position: Duration::from_secs(92),
+            duration: Duration::from_secs(243),
+            position_updated_at: Instant::now(),
+        };
+
+        let step_and_save = |isl: &mut Self, dir: &Path, idx: usize, dt: f64| -> bool {
+            let s = isl.settings.borrow().clone();
+            let stiffness = BASE_STIFFNESS * s.animation_speed.max(0.25);
+            let damping = (2.0 * stiffness.sqrt()) * (1.0 - s.bounciness * 0.55).max(0.2);
+            for sp in [&mut isl.spring_w, &mut isl.spring_h, &mut isl.spring_r, &mut isl.spring_notch] {
+                sp.stiffness = stiffness;
+                sp.damping = damping;
+            }
+            isl.spring_expand.stiffness = stiffness * 0.95;
+            isl.spring_expand.damping = damping * 0.88;
+            isl.spring_expand.target = if isl.ctrl.is_expanded { 1.0 } else { 0.0 };
+
+            let is_notch = s.mode == IslandMode::Notch;
+            isl.spring_notch.target = if is_notch { 1.0 } else { 0.0 };
+            if isl.auto_hidden && !isl.ctrl.is_expanded {
+                isl.spring_w.target = 76.0;
+                isl.spring_h.target = 4.0;
+                isl.spring_r.target = 2.0;
+            } else if isl.ctrl.is_expanded {
+                isl.spring_w.target = isl.expanded_width(&s);
+                isl.spring_h.target = isl.expanded_height();
+                isl.spring_r.target = (if is_notch { NOTCH_EXP_RADIUS } else { ISLAND_EXP_RADIUS }) * s.corner_roundness;
+            } else {
+                let (cw, ch, cr) = isl.compute_collapsed_size(isl.ctrl.current_view());
+                isl.spring_w.target = cw;
+                isl.spring_h.target = ch;
+                isl.spring_r.target = cr;
+            }
+            isl.spring_w.step(dt);
+            isl.spring_h.step(dt);
+            isl.spring_r.step(dt);
+            isl.spring_notch.step(dt);
+            isl.spring_expand.step(dt);
+            isl.paint(Instant::now());
+            isl.paint(Instant::now());
+            isl.surface.capture_bgra().is_some_and(|(bgra, w, h)| {
+                crate::ui::d2d::save_png_file(
+                    &dir.join(format!("frame_{idx:04}.png")),
+                    &bgra,
+                    w,
+                    h,
+                    true,
+                    Some((20, 0, 480, 278)),
+                )
+            })
+        };
+
+        let dt = 1.0 / 30.0;
+
+        // Sequence 1: Showcase (Clock -> Media+Equalizer -> Springy Expand + Tabs -> Collapse)
+        let (cw0, ch0, cr0) = island.compute_collapsed_size(IslandView::Clock);
+        island.spring_w.value = cw0;
+        island.spring_h.value = ch0;
+        island.spring_r.value = cr0;
+        for f in 0..170usize {
+            let t = f as f32 / 30.0;
+            for i in 0..4 {
+                island.eq_bars[i] = 0.28 + 0.68 * ((t * (5.2 + i as f32 * 1.7) + i as f32 * 1.1).sin() * 0.5 + 0.5);
+            }
+            if f == 16 {
+                island.media.set_demo_track(Some(demo_track.clone()));
+                island.ctrl.media_playing = true;
+            } else if f == 34 {
+                island.ctrl.timer_active = true;
+            } else if f == 52 {
+                island.ctrl.is_expanded = true;
+                island.current_page = ExpandedPage::Home;
+            } else if f == 92 {
+                island.current_page = ExpandedPage::Weather;
+            } else if f == 116 {
+                island.current_page = ExpandedPage::Apps;
+            } else if f == 136 {
+                island.current_page = ExpandedPage::Home;
+                island.ctrl.is_expanded = false;
+            } else if f == 156 {
+                island.ctrl.timer_active = false;
+            }
+            if !step_and_save(&mut island, &showcase_dir, f, dt) {
+                unsafe { let _ = DestroyWindow(hwnd); }
+                return false;
+            }
+        }
+
+        // Sequence 2: Morph (Pill -> Notch -> Gradient Swatches -> Auto-Hide Peek)
+        island.ctrl.is_expanded = false;
+        island.ctrl.timer_active = false;
+        island.ctrl.media_playing = false;
+        island.media.set_demo_track(None);
+        island.auto_hidden = false;
+        let (cw1, ch1, cr1) = island.compute_collapsed_size(IslandView::Clock);
+        island.spring_w.value = cw1;
+        island.spring_h.value = ch1;
+        island.spring_r.value = cr1;
+        island.spring_notch.value = 0.0;
+        island.spring_expand.value = 0.0;
+        let swatches = ["#0A84FF", "#BF5AF2", "#30D158", "#FF9F0A"];
+        for f in 0..130usize {
+            match f {
+                12 => {
+                    let mut sm = island.settings.borrow_mut();
+                    sm.mode = IslandMode::Notch;
+                }
+                28 => {
+                    island.ctrl.is_expanded = true;
+                    island.current_page = ExpandedPage::Home;
+                }
+                44 | 56 | 68 | 80 => {
+                    let idx = (f - 44) / 12;
+                    let mut sm = island.settings.borrow_mut();
+                    sm.accent_source = AccentSource::Custom;
+                    sm.custom_accent = swatches[idx].to_string();
+                    sm.surface_style = match idx % 3 {
+                        0 => SurfaceStyle::MaterialTonal,
+                        1 => SurfaceStyle::FrostedEdge,
+                        _ => SurfaceStyle::MaterialTonal,
+                    };
+                }
+                88 => {
+                    island.ctrl.is_expanded = false;
+                    let mut sm = island.settings.borrow_mut();
+                    sm.mode = IslandMode::DynamicIsland;
+                    sm.custom_accent = "#0A84FF".into();
+                }
+                100 => {
+                    island.auto_hidden = true;
+                }
+                114 => {
+                    island.auto_hidden = false;
+                }
+                _ => {}
+            }
+            if !step_and_save(&mut island, &morph_dir, f, dt) {
+                unsafe { let _ = DestroyWindow(hwnd); }
+                return false;
+            }
+        }
+
+        unsafe { let _ = DestroyWindow(hwnd); }
+        true
+    }
 }

@@ -11,6 +11,7 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
 
 ## Table of Contents
 
+- [Live Demos & Videos](#live-demos--videos)
 - [Screenshots](#screenshots)
 - [Quick Start (For New Users)](#quick-start-for-new-users)
 - [How to Use NotchFlow](#how-to-use-notchflow)
@@ -23,6 +24,15 @@ Based on D-Island by h7 (ibuildrigs) - https://github.com/H7gamer/d-island
 - [Configuration & Local Data](#configuration--local-data)
 - [Building from Source](#building-from-source)
 - [License & Attribution](#license--attribution)
+
+---
+
+## Live Demos & Videos
+
+| Live Media, Spring Physics & Bottom Time Capsule | Pill ↔ Notch Morph, Themes & Auto-Hide Peek |
+| :---: | :---: |
+| ![NotchFlow Showcase](docs/media/notchflow-showcase.gif) | ![NotchFlow Morphs](docs/media/notchflow-morph.gif) |
+| [Watch HD MP4 Video](docs/media/notchflow-showcase.mp4) | [Watch HD MP4 Video](docs/media/notchflow-morph.mp4) |
 
 ---
 
@@ -133,6 +143,7 @@ All changes apply live in real time across 19 categorized sections:
 - `--settings` — Launches NotchFlow and opens the Settings window immediately (or focuses the Settings window if an instance is already running).
 - `--probe-gpu-blur` — Probes DirectComposition Liquid Glass support and exits (`0` = active with backdrop layers, `2` = DirectComposition initialized with 0 intersecting layers, `1` = GPU blur unavailable).
 - `--dump-screenshots <dir>` — Renders showcase PNGs of collapsed, expanded, and Settings surfaces into `<dir>` via Direct2D/WIC and exits.
+- `--dump-demo-frames <dir>` — Renders 30fps Direct2D showcase PNG sequences into `<dir>/showcase` and `<dir>/morph` and exits.
 
 ---
 

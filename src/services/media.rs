@@ -103,6 +103,10 @@ impl MediaService {
         self.current.as_ref()
     }
 
+    pub fn set_demo_track(&mut self, info: Option<MediaInfo>) {
+        self.current = info;
+    }
+
     pub fn start_async(&mut self) {
         let hwnd_raw = self.hwnd.0 as isize;
         let dirty = self.sessions_dirty.clone();
