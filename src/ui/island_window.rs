@@ -82,11 +82,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, IsWindow, LoadCursorW, PostQuitMessage, RegisterClassExW,
     SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT, IDC_ARROW, MA_ACTIVATE, MA_NOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-    WINDOW_DISPLAY_AFFINITY, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_DESTROY, WM_HOTKEY,
-    WM_INPUT, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOWNOACTIVATE, WINDOW_DISPLAY_AFFINITY, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE,
+    WM_DESTROY, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -269,6 +270,7 @@ pub struct IslandWindow {
     // Hover & drag tracking
     pointer_inside: bool,
     mouse_tracked: bool,
+    click_through: bool,
     hover_expand_at: Option<Instant>,
     hover_collapse_at: Option<Instant>,
     drag_volume: Option<D2D_RECT_F>,
@@ -384,7 +386,11 @@ impl IslandWindow {
             RegisterClassExW(&wc);
         });
 
-        let ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+        let ex_style = WS_EX_TOPMOST
+            | WS_EX_TOOLWINDOW
+            | WS_EX_NOACTIVATE
+            | WS_EX_TRANSPARENT
+            | WS_EX_NOREDIRECTIONBITMAP;
         let hwnd = match unsafe {
             CreateWindowExW(
                 ex_style,
@@ -538,6 +544,7 @@ impl IslandWindow {
             last_frame_at: Instant::now(),
             pointer_inside: false,
             mouse_tracked: false,
+            click_through: true,
             hover_expand_at: None,
             hover_collapse_at: None,
             drag_volume: None,
@@ -668,6 +675,57 @@ impl IslandWindow {
 
     fn expanded_width(&self, s: &AppSettings) -> f64 {
         s.expanded_width.clamp(380.0, 500.0)
+    }
+
+    fn point_in_interactive_region(&self, lx: f32, ly: f32) -> bool {
+        if self.hidden || (self.auto_hidden && !self.ctrl.is_expanded) {
+            return false;
+        }
+        let pad = if self.ctrl.is_expanded { 4.0 } else { 1.5 };
+        let in_pill = lx >= self.pill_bounds.left - pad
+            && lx <= self.pill_bounds.right + pad
+            && ly >= self.pill_bounds.top - pad
+            && ly <= self.pill_bounds.bottom + pad;
+        let in_bub = self.bubble_bounds.is_some_and(|b| {
+            lx >= b.left - 2.0 && lx <= b.right + 2.0 && ly >= b.top - 2.0 && ly <= b.bottom + 2.0
+        });
+        in_pill || in_bub
+    }
+
+    fn sync_click_through(&mut self, in_target: bool) {
+        let dragging = self.drag_volume.is_some()
+            || self.drag_seek.is_some()
+            || self.shelf_drag_candidate.is_some()
+            || self.shelf_drop_hover;
+        let want_click_through = !dragging && !in_target;
+        if want_click_through != self.click_through {
+            self.click_through = want_click_through;
+            unsafe {
+                let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+                let new_ex = if want_click_through {
+                    ex | (WS_EX_TRANSPARENT.0 as isize)
+                } else {
+                    ex & !(WS_EX_TRANSPARENT.0 as isize)
+                };
+                if new_ex != ex {
+                    SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, new_ex);
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE
+                            | SWP_NOOWNERZORDER
+                            | SWP_FRAMECHANGED,
+                    );
+                }
+            }
+        }
     }
 
     fn quit_app(&mut self) {
@@ -1402,16 +1460,51 @@ impl IslandWindow {
             self.needs_redraw = true;
         }
 
-        // Hover timers & leave polling
-        if self.pointer_inside {
+        // Hover timers, leave polling & OS-level WS_EX_TRANSPARENT click-through sync
+        let mut near_top_zone = false;
+        {
             let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
+            if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                let mon_cx = (self.monitor_rect.left + self.monitor_rect.right) / 2;
+                let top_h = ((140.0 + self.settings.borrow().top_offset.max(0.0) as f32) * self.scale_dpi) as i32;
+                near_top_zone = (pt.x - mon_cx).abs() <= (360.0 * self.scale_dpi) as i32
+                    && pt.y >= self.monitor_rect.top
+                    && pt.y <= self.monitor_rect.top + top_h;
+
+                let mut wr = RECT::default();
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(
+                        self.hwnd, &mut wr,
+                    );
+                }
+                let lx = (pt.x - wr.left) as f32 / self.scale_dpi;
+                let ly = (pt.y - wr.top) as f32 / self.scale_dpi;
+                let in_target = self.point_in_interactive_region(lx, ly);
+
+                self.sync_click_through(in_target);
+
+                if in_target {
+                    self.last_activity_at = now;
+                    if !self.pointer_inside {
+                        self.pointer_inside = true;
+                        self.hover_collapse_at = None;
+                        let s = self.settings.borrow();
+                        if !self.ctrl.is_expanded && s.expand_on_hover && self.hover_expand_at.is_none() {
+                            self.hover_expand_at = Some(now + Duration::from_millis(s.hover_delay_ms.max(0) as u64));
+                        }
+                    }
+                } else if self.drag_volume.is_none() && self.drag_seek.is_none() {
+                    self.pointer_inside = false;
+                    self.hover_expand_at = None;
+                    if self.ctrl.is_expanded && !self.typing_active && self.hover_collapse_at.is_none() {
+                        let ms = self.settings.borrow().collapse_delay_ms.max(0) as u64;
+                        self.hover_collapse_at = Some(now + Duration::from_millis(ms));
+                    }
+                }
             }
-            let _ = pt;
         }
         if let Some(t) = self.hover_expand_at {
-            if now >= t {
+            if now >= t && self.pointer_inside {
                 self.hover_expand_at = None;
                 self.expand();
             }
@@ -1420,37 +1513,6 @@ impl IslandWindow {
             if now >= t && !self.pointer_inside {
                 self.hover_collapse_at = None;
                 self.collapse();
-            }
-        }
-        if now.duration_since(self.last_slow_poll) >= Duration::from_millis(LEAVE_POLL_MS) {
-            self.last_slow_poll = now;
-            if (self.pointer_inside || (self.ctrl.is_expanded && !self.typing_active))
-                && self.drag_volume.is_none()
-                && self.drag_seek.is_none()
-            {
-                let mut pt = POINT::default();
-                unsafe {
-                    if GetCursorPos(&mut pt).is_ok() {
-                        let mut wr = RECT::default();
-                        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(
-                            self.hwnd, &mut wr,
-                        );
-                        let lx = (pt.x - wr.left) as f32 / self.scale_dpi;
-                        let ly = (pt.y - wr.top) as f32 / self.scale_dpi;
-                        let in_pill = lx >= self.pill_bounds.left - 8.0
-                            && lx <= self.pill_bounds.right + 8.0
-                            && ly >= self.pill_bounds.top - 8.0
-                            && ly <= self.pill_bounds.bottom + 8.0;
-                        if !in_pill {
-                            self.pointer_inside = false;
-                            self.hover_expand_at = None;
-                            if self.ctrl.is_expanded && !self.typing_active && self.hover_collapse_at.is_none() {
-                                let ms = self.settings.borrow().collapse_delay_ms.max(0) as u64;
-                                self.hover_collapse_at = Some(now + Duration::from_millis(ms));
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -1605,7 +1667,7 @@ impl IslandWindow {
 
         self.apply_window_geometry(false);
 
-        let want_ms = if animating { 8 } else { 16 };
+        let want_ms = if animating || near_top_zone { 8 } else { 16 };
         if want_ms != self.tick_interval_ms {
             self.tick_interval_ms = want_ms;
             unsafe {
@@ -3413,9 +3475,6 @@ unsafe extern "system" fn island_wnd_proc(
     match msg {
         WM_MOUSEACTIVATE => LRESULT(if st.typing_active { MA_ACTIVATE } else { MA_NOACTIVATE } as isize),
         WM_NCHITTEST => {
-            if st.hidden {
-                return LRESULT(HTTRANSPARENT as isize);
-            }
             let mut pt = POINT {
                 x: (lparam.0 & 0xFFFF) as i16 as i32,
                 y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
@@ -3423,14 +3482,7 @@ unsafe extern "system" fn island_wnd_proc(
             let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
             let x = pt.x as f32 / st.scale_dpi;
             let y = pt.y as f32 / st.scale_dpi;
-            let in_pill = x >= st.pill_bounds.left - 8.0
-                && x <= st.pill_bounds.right + 8.0
-                && y >= st.pill_bounds.top - 8.0
-                && y <= st.pill_bounds.bottom + 8.0;
-            let in_bub = st.bubble_bounds.is_some_and(|b| {
-                x >= b.left - 6.0 && x <= b.right + 6.0 && y >= b.top - 6.0 && y <= b.bottom + 6.0
-            });
-            LRESULT(if in_pill || in_bub { HTCLIENT as i32 } else { HTTRANSPARENT } as isize)
+            LRESULT(if st.point_in_interactive_region(x, y) { HTCLIENT as i32 } else { HTTRANSPARENT } as isize)
         }
         WM_TIMER => {
             if wparam.0 == TICK_TIMER_ID {
@@ -3917,6 +3969,7 @@ impl IslandWindow {
             last_frame_at: Instant::now(),
             pointer_inside: false,
             mouse_tracked: false,
+            click_through: true,
             hover_expand_at: None,
             hover_collapse_at: None,
             drag_volume: None,
@@ -4136,6 +4189,7 @@ impl IslandWindow {
             last_frame_at: Instant::now(),
             pointer_inside: false,
             mouse_tracked: false,
+            click_through: true,
             hover_expand_at: None,
             hover_collapse_at: None,
             drag_volume: None,
